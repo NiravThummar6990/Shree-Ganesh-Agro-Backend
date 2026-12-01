@@ -1,0 +1,46 @@
+import mongoose from "mongoose";
+
+const orderitemSchema = new mongoose.Schema(
+  {
+    Order_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
+      required: true,
+    },
+
+    Product_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Product",
+      required: true,
+    },
+
+    Quantity: {
+      type: Number,
+      required: true,
+      min: 1,
+      validate: {
+        validator: Number.isInteger,
+        message: "Quantity must be a whole number",
+      },
+    },
+
+    Price: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    subTotal: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+const Orderitem = mongoose.model("Orderitem", orderitemSchema);
+
+export default Orderitem;
