@@ -395,3 +395,57 @@ export const resetPassword = async (req, res) => {
     });
   }
 };
+
+export const changePassword = async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body ?? {};
+
+    if (
+      typeof currentPassword !== "string" ||
+      typeof newPassword !== "string" ||
+      !currentPassword ||
+      !newPassword
+    ) {
+      return res.status(400).json({
+        message: "Current password and new password are required.",
+      });
+    }
+
+    if (newPassword.length < 8) {
+      return res.status(400).json({
+        message: "New password must contain at least 8 characters.",
+      });
+    }
+
+    if (newPassword === currentPassword) {
+      return res.status(400).json({
+        message: "New password must be different from the current password.",
+      });
+    }
+
+    const user = await User.findById(req.user._id).select("+Password");
+
+    if (!user || user.isBlocked) {
+      return res.status(401).json({ message: "User not available." });
+    }
+
+    const isCorrect = await bcrypt.compare(currentPassword, user.Password);
+
+    if (!isCorrect) {
+      return res.status(401).json({
+        message: "Current password is incorrect.",
+      });
+    }
+
+    // The pre-save hook in user.model.js hashes the new password.
+    user.Password = newPassword;
+    await user.save();
+
+    return res.json({ message: "Password changed successfully." });
+  } catch (error) {
+    console.error("Change password error:", error.message);
+    return res.status(500).json({
+      message: "Could not change password.",
+    });
+  }
+};

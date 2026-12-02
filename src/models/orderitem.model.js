@@ -35,11 +35,33 @@ const orderitemSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+
+    // Copy of the product details at the time of the order, so old orders
+    // still look right if the product is renamed or deleted later.
+    productName: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    productImage: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    Unit: {
+      type: String,
+      trim: true,
+      default: "",
+    },
   },
   {
     timestamps: true,
   }
 );
+
+orderitemSchema.index({ Order_id: 1 });
 
 const Orderitem = mongoose.model("Orderitem", orderitemSchema);
 

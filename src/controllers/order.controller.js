@@ -1,0 +1,719 @@
+import crypto from "node:crypto";
+import mongoose from "mongoose";
+
+import Order from "../models/order.model.js";
+import Orderitem from "../models/orderitem.model.js";
+import Payment from "../models/payment.model.js";
+import Address from "../models/address.model.js";
+import Product from "../models/product.model.js";
+import User from "../models/user.model.js";
+import {
+  DELIVERY_FEE,
+  FREE_DELIVERY_THRESHOLD,
+  MAX_ITEMS_PER_ORDER,
+  MAX_QUANTITY_PER_ITEM,
+} from "../constants.js";
+
+// ---------------------------------------------------------------------------
+// Rules
+// ---------------------------------------------------------------------------
+
+const ORDER_STATUSES = [
+  "Pending",
+  "Confirmed",
+  "Processing",
+  "Shipped",
+  "Delivered",
+  "Cancelled",
+];
+
+// What an admin may change an order to, from each status.
+const STATUS_TRANSITIONS = {
+  Pending: ["Confirmed", "Cancelled"],
+  Confirmed: ["Processing", "Cancelled"],
+  Processing: ["Shipped", "Cancelled"],
+  Shipped: ["Delivered"],
+  Delivered: [],
+  Cancelled: [],
+};
+
+const CUSTOMER_CANCELLABLE = ["Pending", "Confirmed"];
+const ADMIN_CANCELLABLE = ["Pending", "Confirmed", "Processing"];
+
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{8,100}$/;
+
+class OrderError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const handleOrderError = (res, error, context) => {
+  if (error instanceof OrderError) {
+    return res.status(error.status).json({
+      success: false,
+      message: error.message,
+    });
+  }
+
+  console.error(`${context} error:`, error.message);
+
+  return res.status(500).json({
+    success: false,
+    message: "Something went wrong. Please try again.",
+  });
+};
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+const isObjectId = (value) =>
+  typeof value === "string" && /^[a-f\d]{24}$/i.test(value);
+
+const roundMoney = (value) => Math.round(value * 100) / 100;
+
+const readText = (value, label, min, max) => {
+  const text = typeof value === "string" ? value.trim() : "";
+
+  if (text.length < min || text.length > max) {
+    throw new OrderError(
+      400,
+      `${label} must be between ${min} and ${max} characters.`
+    );
+  }
+
+  return text;
+};
+
+const parsePaging = (query, defaultLimit = 10) => {
+  const page = Math.max(parseInt(query.page, 10) || 1, 1);
+  const limit = Math.min(
+    Math.max(parseInt(query.limit, 10) || defaultLimit, 1),
+    50
+  );
+
+  return { page, limit, skip: (page - 1) * limit };
+};
+
+const calculateTotals = (subtotal) => {
+  const deliveryFee =
+    subtotal === 0 || subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : DELIVERY_FEE;
+
+  return {
+    subtotal: roundMoney(subtotal),
+    deliveryFee,
+    totalAmount: roundMoney(subtotal + deliveryFee),
+  };
+};
+
+const generateOrderNumber = () => {
+  const date = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+  const random = crypto.randomBytes(4).toString("hex").toUpperCase();
+
+  return `SGA-${date}-${random}`;
+};
+
+// Runs `work(session)` inside a MongoDB transaction. If anything throws,
+// every change made inside is rolled back.
+const runInTransaction = async (work) => {
+  const session = await mongoose.startSession();
+
+  try {
+    let result;
+
+    await session.withTransaction(
+      async () => {
+        result = await work(session);
+      },
+      {
+        readConcern: { level: "snapshot" },
+        writeConcern: { w: "majority" },
+      }
+    );
+
+    return result;
+  } finally {
+    await session.endSession();
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Input validation (only what the customer is allowed to send)
+// ---------------------------------------------------------------------------
+
+const parseCreateOrderInput = (req) => {
+  const body = req.body ?? {};
+
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    throw new OrderError(400, "Your cart is empty.");
+  }
+
+  // The same product on two lines is merged into one.
+  const quantities = new Map();
+
+  for (const item of body.items) {
+    if (!isObjectId(item?.productId)) {
+      throw new OrderError(400, "Invalid product in your cart.");
+    }
+
+    const quantity = Number(item.quantity);
+
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      throw new OrderError(400, "Quantity must be a whole number of 1 or more.");
+    }
+
+    const total = (quantities.get(item.productId) ?? 0) + quantity;
+
+    if (total > MAX_QUANTITY_PER_ITEM) {
+      throw new OrderError(
+        400,
+        `You can order at most ${MAX_QUANTITY_PER_ITEM} of one product.`
+      );
+    }
+
+    quantities.set(item.productId, total);
+  }
+
+  if (quantities.size > MAX_ITEMS_PER_ORDER) {
+    throw new OrderError(
+      400,
+      `An order can contain at most ${MAX_ITEMS_PER_ORDER} different products.`
+    );
+  }
+
+  const source = body.shippingAddress ?? {};
+
+  const phone = String(source.phone ?? "")
+    .replace(/\s+/g, "")
+    .trim();
+
+  if (!/^[6-9]\d{9}$/.test(phone)) {
+    throw new OrderError(
+      400,
+      "Please enter a valid 10-digit Indian mobile number."
+    );
+  }
+
+  const pincode = String(source.pincode ?? "").trim();
+
+  if (!/^\d{6}$/.test(pincode)) {
+    throw new OrderError(400, "Please enter a valid 6-digit PIN code.");
+  }
+
+  const address = {
+    fullName: readText(source.fullName, "Full name", 2, 100),
+    Phone: phone,
+    addressLine: readText(source.addressLine, "Address", 5, 250),
+    City: readText(source.city, "City", 2, 80),
+    State: readText(source.state, "State", 2, 80),
+    Pincode: pincode,
+  };
+
+  const paymentMethod = String(body.paymentMethod ?? "COD").toUpperCase();
+
+  if (paymentMethod !== "COD") {
+    throw new OrderError(
+      400,
+      "Only Cash on Delivery is available right now."
+    );
+  }
+
+  const rawKey = req.get("Idempotency-Key");
+
+  if (rawKey !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(rawKey)) {
+    throw new OrderError(400, "Invalid Idempotency-Key header.");
+  }
+
+  return {
+    items: [...quantities].map(([productId, quantity]) => ({
+      productId,
+      quantity,
+    })),
+    address,
+    paymentMethod,
+    idempotencyKey: rawKey,
+  };
+};
+
+// ---------------------------------------------------------------------------
+// Response shape
+// ---------------------------------------------------------------------------
+
+const toOrderDto = (order, items, payment) => {
+  const populatedUser =
+    order.User_id && typeof order.User_id === "object" && order.User_id.Email
+      ? order.User_id
+      : null;
+
+  return {
+    id: String(order._id),
+    orderNumber: order.orderNumber,
+    status: order.Status,
+    paymentStatus: order.paymentStatus,
+    paymentMethod: payment?.paymentMethod ?? "COD",
+    orderDate: order.orderDate,
+    subtotal: order.subtotal,
+    deliveryFee: order.deliveryFee,
+    totalAmount: order.totalAmount,
+    shippingAddress: {
+      fullName: order.shippingAddress.fullName,
+      phone: order.shippingAddress.Phone,
+      addressLine: order.shippingAddress.addressLine,
+      city: order.shippingAddress.City,
+      state: order.shippingAddress.State,
+      pincode: order.shippingAddress.Pincode,
+    },
+    items: items.map((item) => ({
+      id: String(item._id),
+      productId: String(item.Product_id),
+      name: item.productName,
+      image: item.productImage,
+      unit: item.Unit,
+      price: item.Price,
+      quantity: item.Quantity,
+      subTotal: item.subTotal,
+    })),
+    ...(populatedUser && {
+      customer: {
+        id: String(populatedUser._id),
+        fullName: populatedUser.fullName,
+        email: populatedUser.Email,
+      },
+    }),
+    createdAt: order.createdAt,
+  };
+};
+
+// Loads items and payments for many orders with two queries.
+const buildOrderDtos = async (orders) => {
+  if (orders.length === 0) return [];
+
+  const orderIds = orders.map((order) => order._id);
+
+  const [items, payments] = await Promise.all([
+    Orderitem.find({ Order_id: { $in: orderIds } }).lean(),
+    Payment.find({ Order_id: { $in: orderIds } }).lean(),
+  ]);
+
+  const itemsByOrder = new Map();
+  for (const item of items) {
+    const key = String(item.Order_id);
+    itemsByOrder.set(key, [...(itemsByOrder.get(key) ?? []), item]);
+  }
+
+  const paymentByOrder = new Map(
+    payments.map((payment) => [String(payment.Order_id), payment])
+  );
+
+  return orders.map((order) =>
+    toOrderDto(
+      order,
+      itemsByOrder.get(String(order._id)) ?? [],
+      paymentByOrder.get(String(order._id))
+    )
+  );
+};
+
+const buildOrderDto = async (order) => (await buildOrderDtos([order]))[0];
+
+// ---------------------------------------------------------------------------
+// Place an order
+// ---------------------------------------------------------------------------
+
+const placeOrder = (userId, { items, address, paymentMethod, idempotencyKey }) =>
+  runInTransaction(async (session) => {
+    // 1. Read the products. Prices ALWAYS come from the database.
+    const products = await Product.find({
+      _id: { $in: items.map((item) => item.productId) },
+      isActive: true,
+    }).session(session);
+
+    const productById = new Map(
+      products.map((product) => [String(product._id), product])
+    );
+
+    const lines = items.map(({ productId, quantity }) => {
+      const product = productById.get(productId);
+
+      if (!product || !(product.Price > 0)) {
+        throw new OrderError(
+          404,
+          "A product in your cart is no longer available. Please refresh your cart."
+        );
+      }
+
+      return {
+        product,
+        quantity,
+        price: product.Price,
+        subTotal: roundMoney(product.Price * quantity),
+      };
+    });
+
+    // 2. Take the stock. The filter makes this safe when many customers
+    //    order at the same time: stock can never go below zero.
+    for (const { product, quantity } of lines) {
+      const updated = await Product.findOneAndUpdate(
+        { _id: product._id, isActive: true, Stock: { $gte: quantity } },
+        { $inc: { Stock: -quantity } },
+        { session, returnDocument: "after" }
+      );
+
+      if (!updated) {
+        const left = Math.max(product.Stock ?? 0, 0);
+
+        throw new OrderError(
+          409,
+          left === 0
+            ? `${product.Name} is out of stock.`
+            : `Only ${left} of ${product.Name} left in stock.`
+        );
+      }
+    }
+
+    const totals = calculateTotals(
+      lines.reduce((sum, line) => sum + line.subTotal, 0)
+    );
+
+    // 3. Reuse the same saved address if the customer used it before.
+    let savedAddress = await Address.findOne({
+      User_id: userId,
+      ...address,
+    }).session(session);
+
+    if (!savedAddress) {
+      [savedAddress] = await Address.create(
+        [{ User_id: userId, ...address }],
+        { session }
+      );
+    }
+
+    // 4. Order, order lines and payment.
+    const [order] = await Order.create(
+      [
+        {
+          User_id: userId,
+          Address_id: savedAddress._id,
+          shippingAddress: address,
+          orderNumber: generateOrderNumber(),
+          ...totals,
+          ...(idempotencyKey && { idempotencyKey }),
+        },
+      ],
+      { session }
+    );
+
+    await Orderitem.insertMany(
+      lines.map((line) => ({
+        Order_id: order._id,
+        Product_id: line.product._id,
+        Quantity: line.quantity,
+        Price: line.price,
+        subTotal: line.subTotal,
+        productName: line.product.Name,
+        productImage: line.product.Images?.[0]?.url ?? "",
+        Unit: line.product.Unit,
+      })),
+      { session }
+    );
+
+    await Payment.create(
+      [
+        {
+          Order_id: order._id,
+          Amount: totals.totalAmount,
+          paymentMethod,
+          paymentStatus: "Pending",
+        },
+      ],
+      { session }
+    );
+
+    return order._id;
+  });
+
+export const createOrder = async (req, res) => {
+  let input;
+
+  try {
+    input = parseCreateOrderInput(req);
+    const userId = req.user._id;
+
+    const user = await User.findById(userId).select("isBlocked").lean();
+
+    if (!user || user.isBlocked) {
+      throw new OrderError(403, "Your account cannot place orders.");
+    }
+
+    const findExisting = () =>
+      input.idempotencyKey
+        ? Order.findOne({
+            User_id: userId,
+            idempotencyKey: input.idempotencyKey,
+          }).lean()
+        : null;
+
+    const sendExisting = async (existing) =>
+      res.status(200).json({
+        success: true,
+        message: "This order was already placed.",
+        data: await buildOrderDto(existing),
+      });
+
+    const existingOrder = await findExisting();
+    if (existingOrder) return sendExisting(existingOrder);
+
+    let orderId;
+
+    try {
+      orderId = await placeOrder(userId, input);
+    } catch (error) {
+      // Two requests with the same key arrived at the same moment.
+      if (error?.code === 11000 && input.idempotencyKey) {
+        const winner = await findExisting();
+        if (winner) return sendExisting(winner);
+      }
+
+      throw error;
+    }
+
+    const order = await Order.findById(orderId).lean();
+
+    return res.status(201).json({
+      success: true,
+      message: "Order placed successfully.",
+      data: await buildOrderDto(order),
+    });
+  } catch (error) {
+    return handleOrderError(res, error, "Create order");
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Read orders
+// ---------------------------------------------------------------------------
+
+export const getMyOrders = async (req, res) => {
+  try {
+    const { page, limit, skip } = parsePaging(req.query);
+    const filter = { User_id: req.user._id };
+
+    if (ORDER_STATUSES.includes(req.query.status)) {
+      filter.Status = req.query.status;
+    }
+
+    const [orders, total] = await Promise.all([
+      Order.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      Order.countDocuments(filter),
+    ]);
+
+    return res.json({
+      success: true,
+      count: orders.length,
+      total,
+      page,
+      pages: Math.ceil(total / limit),
+      data: await buildOrderDtos(orders),
+    });
+  } catch (error) {
+    return handleOrderError(res, error, "List my orders");
+  }
+};
+
+// Finds an order the current user may see: their own, or any for an admin.
+// Someone else's order answers "not found" so its existence is not revealed.
+const findAccessibleOrder = async (req) => {
+  const { id } = req.params;
+
+  if (!isObjectId(id)) {
+    throw new OrderError(400, "Invalid order ID.");
+  }
+
+  const order = await Order.findById(id).lean();
+  const isOwner = order && String(order.User_id) === String(req.user._id);
+  const isAdmin = req.user.Role === "Admin";
+
+  if (!order || (!isOwner && !isAdmin)) {
+    throw new OrderError(404, "Order not found.");
+  }
+
+  return order;
+};
+
+export const getOrder = async (req, res) => {
+  try {
+    const order = await findAccessibleOrder(req);
+
+    return res.json({ success: true, data: await buildOrderDto(order) });
+  } catch (error) {
+    return handleOrderError(res, error, "Get order");
+  }
+};
+
+export const getAllOrders = async (req, res) => {
+  try {
+    const { page, limit, skip } = parsePaging(req.query);
+    const filter = {};
+
+    if (ORDER_STATUSES.includes(req.query.status)) {
+      filter.Status = req.query.status;
+    }
+
+    const [orders, total] = await Promise.all([
+      Order.find(filter)
+        .populate("User_id", "fullName Email")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Order.countDocuments(filter),
+    ]);
+
+    return res.json({
+      success: true,
+      count: orders.length,
+      total,
+      page,
+      pages: Math.ceil(total / limit),
+      data: await buildOrderDtos(orders),
+    });
+  } catch (error) {
+    return handleOrderError(res, error, "List all orders");
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Cancel and status changes
+// ---------------------------------------------------------------------------
+
+// Cancels an order and puts its stock back, in one transaction.
+// Returns null if the order is no longer in one of `allowedFrom`.
+const cancelAndRestock = (orderId, allowedFrom) =>
+  runInTransaction(async (session) => {
+    const order = await Order.findOneAndUpdate(
+      { _id: orderId, Status: { $in: allowedFrom } },
+      { Status: "Cancelled" },
+      { session, returnDocument: "after" }
+    );
+
+    if (!order) return null;
+
+    const items = await Orderitem.find({ Order_id: orderId }).session(session);
+
+    for (const item of items) {
+      await Product.updateOne(
+        { _id: item.Product_id },
+        { $inc: { Stock: item.Quantity } },
+        { session }
+      );
+    }
+
+    return order;
+  });
+
+export const cancelOrder = async (req, res) => {
+  try {
+    const order = await findAccessibleOrder(req);
+    const allowedFrom =
+      req.user.Role === "Admin" ? ADMIN_CANCELLABLE : CUSTOMER_CANCELLABLE;
+
+    if (!allowedFrom.includes(order.Status)) {
+      throw new OrderError(
+        409,
+        `An order that is ${order.Status.toLowerCase()} cannot be cancelled.`
+      );
+    }
+
+    const cancelled = await cancelAndRestock(order._id, allowedFrom);
+
+    if (!cancelled) {
+      throw new OrderError(409, "This order can no longer be cancelled.");
+    }
+
+    return res.json({
+      success: true,
+      message: "Order cancelled.",
+      data: await buildOrderDto(cancelled.toObject()),
+    });
+  } catch (error) {
+    return handleOrderError(res, error, "Cancel order");
+  }
+};
+
+export const updateOrderStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const status = req.body?.status;
+
+    if (!isObjectId(id)) {
+      throw new OrderError(400, "Invalid order ID.");
+    }
+
+    if (!ORDER_STATUSES.includes(status)) {
+      throw new OrderError(
+        400,
+        `Status must be one of: ${ORDER_STATUSES.join(", ")}.`
+      );
+    }
+
+    const order = await Order.findById(id).lean();
+
+    if (!order) {
+      throw new OrderError(404, "Order not found.");
+    }
+
+    if (!STATUS_TRANSITIONS[order.Status].includes(status)) {
+      throw new OrderError(
+        409,
+        `An order cannot move from ${order.Status} to ${status}.`
+      );
+    }
+
+    let updated;
+
+    if (status === "Cancelled") {
+      updated = await cancelAndRestock(order._id, [order.Status]);
+    } else {
+      updated = await runInTransaction(async (session) => {
+        // COD money is collected when the order is delivered.
+        const changes =
+          status === "Delivered"
+            ? { Status: status, paymentStatus: "Paid" }
+            : { Status: status };
+
+        const result = await Order.findOneAndUpdate(
+          { _id: order._id, Status: order.Status },
+          changes,
+          { session, returnDocument: "after" }
+        );
+
+        if (result && status === "Delivered") {
+          await Payment.updateOne(
+            { Order_id: order._id },
+            { paymentStatus: "Success", paymentDate: new Date() },
+            { session }
+          );
+        }
+
+        return result;
+      });
+    }
+
+    if (!updated) {
+      throw new OrderError(
+        409,
+        "This order was changed by someone else. Please refresh and try again."
+      );
+    }
+
+    return res.json({
+      success: true,
+      message: `Order marked as ${status}.`,
+      data: await buildOrderDto(updated.toObject()),
+    });
+  } catch (error) {
+    return handleOrderError(res, error, "Update order status");
+  }
+};

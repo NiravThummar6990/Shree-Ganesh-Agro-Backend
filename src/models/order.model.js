@@ -60,10 +60,29 @@ const orderSchema = new mongoose.Schema(
       trim: true,
     },
 
+    subtotal: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+
+    deliveryFee: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+
     totalAmount: {
       type: Number,
       required: true,
       min: 0,
+    },
+
+    // Sent by the client so that a double click or a retry cannot create
+    // the same order twice.
+    idempotencyKey: {
+      type: String,
+      trim: true,
     },
 
     Status: {
@@ -93,6 +112,18 @@ const orderSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+  }
+);
+
+// My Orders list (newest first)
+orderSchema.index({ User_id: 1, createdAt: -1 });
+
+// One order per (user, idempotencyKey). Orders without a key are not indexed.
+orderSchema.index(
+  { User_id: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: "string" } },
   }
 );
 

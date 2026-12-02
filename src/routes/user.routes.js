@@ -9,6 +9,7 @@ import {
   updateUserProfile,
   forgotPassword,
   resetPassword,
+  changePassword,
 } from "../controllers/user.controller.js";
 
 import { verifyJWT } from "../middlewares/auth.middleware.js";
@@ -29,6 +30,7 @@ router.patch("/me", verifyJWT, updateUserProfile);
 // Forgot and Reset Password
 router.post("/forgot-password", forgotPassword);
 router.post("/reset-password", resetPassword);
+router.patch("/change-password", verifyJWT, changePassword);
 
 router.patch("/avatar", verifyJWT, upload.single("avatar"), updateAvatar);
 

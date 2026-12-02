@@ -8,12 +8,17 @@ import {
   deleteCategory,
 } from "../controllers/category.controller.js";
 
+import { verifyJWT, verifyAdmin } from "../middlewares/auth.middleware.js";
+
 const router = express.Router();
 
-router.post("/", createCategory);
+// Public: anyone can view categories (needed for the products page)
 router.get("/", getAllCategories);
 router.get("/:id", getCategoryById);
-router.put("/:id", updateCategory);
-router.delete("/:id", deleteCategory);
+
+// Admin only: create, update, delete
+router.post("/", verifyJWT, verifyAdmin, createCategory);
+router.put("/:id", verifyJWT, verifyAdmin, updateCategory);
+router.delete("/:id", verifyJWT, verifyAdmin, deleteCategory);
 
 export default router;

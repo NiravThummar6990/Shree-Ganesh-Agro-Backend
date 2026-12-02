@@ -5,6 +5,11 @@ import Chat from "../models/chatmodel.js";
 
 const router = Router();
 
+const OLLAMA_URL = (
+  process.env.OLLAMA_URL || "http://localhost:11434"
+).replace(/\/$/, "");
+const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "qwen2.5:3b";
+
 router.use(verifyJWT);
 
 // POST: Send message and get AI response
@@ -54,13 +59,13 @@ router.post("/", async (req, res) => {
       content: question.trim(),
     });
 
-    const ollamaResponse = await fetch("http://localhost:11434/api/chat", {
+    const ollamaResponse = await fetch(`${OLLAMA_URL}/api/chat`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "qwen2.5:3b",
+        model: OLLAMA_MODEL,
         stream: false,
         messages: [
           {
