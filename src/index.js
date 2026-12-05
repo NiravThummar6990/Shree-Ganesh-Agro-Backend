@@ -1,6 +1,9 @@
 import "dotenv/config";
 import connectDB from "./db/index.js";
 import { app } from "./app.js";
+import { validateEnv } from "./utils/validateEnv.js";
+
+validateEnv();
 
 const PORT = process.env.PORT || 8001;
 

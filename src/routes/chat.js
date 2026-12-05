@@ -1,6 +1,7 @@
 import { Router } from "express";
 import mongoose from "mongoose";
 import { verifyJWT } from "../middlewares/auth.middleware.js";
+import { chatMessageLimiter } from "../middlewares/rate-limit.middleware.js";
 import Chat from "../models/chatmodel.js";
 
 const router = Router();
@@ -10,13 +11,20 @@ const OLLAMA_URL = (
 ).replace(/\/$/, "");
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "qwen2.5:3b";
 
+const MAX_QUESTION_LENGTH = 2000;
+const MAX_MESSAGES_PER_CHAT = 200;
+// Only the latest messages are sent to the model. Sending the whole history
+// makes every answer slower and slower.
+const HISTORY_WINDOW = 12;
+const OLLAMA_TIMEOUT_MS = 60_000;
+
 router.use(verifyJWT);
 
 // POST: Send message and get AI response
-router.post("/", async (req, res) => {
+router.post("/", chatMessageLimiter, async (req, res) => {
   try {
     const userId = req.user?._id;
-    const { question, chatId } = req.body;
+    const { question, chatId } = req.body ?? {};
 
     if (!userId) {
       return res.status(401).json({
@@ -30,10 +38,16 @@ router.post("/", async (req, res) => {
       });
     }
 
+    if (question.trim().length > MAX_QUESTION_LENGTH) {
+      return res.status(400).json({
+        message: `Question must be ${MAX_QUESTION_LENGTH} characters or less.`,
+      });
+    }
+
     let chat;
 
     if (chatId) {
-      if (!mongoose.isValidObjectId(chatId)) {
+      if (typeof chatId !== "string" || !mongoose.isValidObjectId(chatId)) {
         return res.status(400).json({
           message: "Invalid chat ID.",
         });
@@ -54,6 +68,12 @@ router.post("/", async (req, res) => {
       });
     }
 
+    if (chat.messages.length >= MAX_MESSAGES_PER_CHAT) {
+      return res.status(409).json({
+        message: "This conversation is too long. Please start a new chat.",
+      });
+    }
+
     chat.messages.push({
       role: "user",
       content: question.trim(),
@@ -64,6 +84,7 @@ router.post("/", async (req, res) => {
       headers: {
         "Content-Type": "application/json",
       },
+      signal: AbortSignal.timeout(OLLAMA_TIMEOUT_MS),
       body: JSON.stringify({
         model: OLLAMA_MODEL,
         stream: false,
@@ -73,7 +94,7 @@ router.post("/", async (req, res) => {
             content:
               "You are a helpful assistant. Reply in the same language as the user.",
           },
-          ...chat.messages.map((message) => ({
+          ...chat.messages.slice(-HISTORY_WINDOW).map((message) => ({
             role: message.role,
             content: message.content,
           })),
@@ -114,6 +135,12 @@ router.post("/", async (req, res) => {
       chat,
     });
   } catch (error) {
+    if (error?.name === "TimeoutError") {
+      return res.status(504).json({
+        message: "The AI took too long to answer. Please try again.",
+      });
+    }
+
     console.error("Send chat error:", error);
 
     return res.status(500).json({

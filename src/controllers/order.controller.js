@@ -74,6 +74,8 @@ const isObjectId = (value) =>
 
 const roundMoney = (value) => Math.round(value * 100) / 100;
 
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const readText = (value, label, min, max) => {
   const text = typeof value === "string" ? value.trim() : "";
 
@@ -241,7 +243,7 @@ const parseCreateOrderInput = (req) => {
 // Response shape
 // ---------------------------------------------------------------------------
 
-const toOrderDto = (order, items, payment) => {
+const toOrderDto = (order, items, payment, { admin = false } = {}) => {
   const populatedUser =
     order.User_id && typeof order.User_id === "object" && order.User_id.Email
       ? order.User_id
@@ -275,6 +277,8 @@ const toOrderDto = (order, items, payment) => {
       quantity: item.Quantity,
       subTotal: item.subTotal,
     })),
+    // The admin screen only offers the changes the backend would accept.
+    ...(admin && { nextStatuses: STATUS_TRANSITIONS[order.Status] ?? [] }),
     ...(populatedUser && {
       customer: {
         id: String(populatedUser._id),
@@ -287,7 +291,7 @@ const toOrderDto = (order, items, payment) => {
 };
 
 // Loads items and payments for many orders with two queries.
-const buildOrderDtos = async (orders) => {
+const buildOrderDtos = async (orders, options = {}) => {
   if (orders.length === 0) return [];
 
   const orderIds = orders.map((order) => order._id);
@@ -311,12 +315,14 @@ const buildOrderDtos = async (orders) => {
     toOrderDto(
       order,
       itemsByOrder.get(String(order._id)) ?? [],
-      paymentByOrder.get(String(order._id))
+      paymentByOrder.get(String(order._id)),
+      options
     )
   );
 };
 
-const buildOrderDto = async (order) => (await buildOrderDtos([order]))[0];
+const buildOrderDto = async (order, options = {}) =>
+  (await buildOrderDtos([order], options))[0];
 
 // ---------------------------------------------------------------------------
 // Place an order
@@ -546,7 +552,10 @@ export const getOrder = async (req, res) => {
   try {
     const order = await findAccessibleOrder(req);
 
-    return res.json({ success: true, data: await buildOrderDto(order) });
+    return res.json({
+      success: true,
+      data: await buildOrderDto(order, { admin: req.user.Role === "Admin" }),
+    });
   } catch (error) {
     return handleOrderError(res, error, "Get order");
   }
@@ -559,6 +568,14 @@ export const getAllOrders = async (req, res) => {
 
     if (ORDER_STATUSES.includes(req.query.status)) {
       filter.Status = req.query.status;
+    }
+
+    // Search by order number (part of it is enough)
+    if (typeof req.query.q === "string" && req.query.q.trim()) {
+      filter.orderNumber = new RegExp(
+        escapeRegex(req.query.q.trim().slice(0, 40)),
+        "i"
+      );
     }
 
     const [orders, total] = await Promise.all([
@@ -577,10 +594,116 @@ export const getAllOrders = async (req, res) => {
       total,
       page,
       pages: Math.ceil(total / limit),
-      data: await buildOrderDtos(orders),
+      data: await buildOrderDtos(orders, { admin: true }),
     });
   } catch (error) {
     return handleOrderError(res, error, "List all orders");
+  }
+};
+
+// Numbers for the admin overview screen.
+export const getOrderStats = async (req, res) => {
+  try {
+    const last24Hours = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    const [statusCounts, revenueRows, productRows, customers, recentOrders] =
+      await Promise.all([
+        Order.aggregate([{ $group: { _id: "$Status", count: { $sum: 1 } } }]),
+        Order.aggregate([
+          { $match: { Status: { $ne: "Cancelled" } } },
+          {
+            $group: {
+              _id: { $eq: ["$Status", "Delivered"] },
+              total: { $sum: "$totalAmount" },
+            },
+          },
+        ]),
+        Product.aggregate([
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              active: { $sum: { $cond: ["$isActive", 1, 0] } },
+              outOfStock: {
+                $sum: {
+                  $cond: [
+                    {
+                      $and: [
+                        "$isActive",
+                        { $lte: [{ $ifNull: ["$Stock", 0] }, 0] },
+                      ],
+                    },
+                    1,
+                    0,
+                  ],
+                },
+              },
+              lowStock: {
+                $sum: {
+                  $cond: [
+                    {
+                      $and: [
+                        "$isActive",
+                        { $gt: [{ $ifNull: ["$Stock", 0] }, 0] },
+                        {
+                          $lte: [
+                            { $ifNull: ["$Stock", 0] },
+                            { $ifNull: ["$lowStockLimit", 0] },
+                          ],
+                        },
+                      ],
+                    },
+                    1,
+                    0,
+                  ],
+                },
+              },
+            },
+          },
+        ]),
+        User.countDocuments({ Role: "User" }),
+        Order.countDocuments({ createdAt: { $gte: last24Hours } }),
+      ]);
+
+    const byStatus = Object.fromEntries(
+      ORDER_STATUSES.map((status) => [status, 0])
+    );
+    for (const row of statusCounts) {
+      if (row._id in byStatus) byStatus[row._id] = row.count;
+    }
+
+    // Money is counted as earned only when the order is Delivered.
+    // "open" is the value of orders that are placed but not delivered yet.
+    const revenueOf = (delivered) =>
+      roundMoney(revenueRows.find((row) => row._id === delivered)?.total ?? 0);
+
+    const products = productRows[0] ?? {
+      total: 0,
+      active: 0,
+      outOfStock: 0,
+      lowStock: 0,
+    };
+
+    return res.json({
+      success: true,
+      data: {
+        orders: {
+          total: Object.values(byStatus).reduce((sum, n) => sum + n, 0),
+          last24Hours: recentOrders,
+          byStatus,
+        },
+        revenue: { delivered: revenueOf(true), open: revenueOf(false) },
+        products: {
+          total: products.total,
+          active: products.active,
+          lowStock: products.lowStock,
+          outOfStock: products.outOfStock,
+        },
+        customers,
+      },
+    });
+  } catch (error) {
+    return handleOrderError(res, error, "Order stats");
   }
 };
 
@@ -635,7 +758,9 @@ export const cancelOrder = async (req, res) => {
     return res.json({
       success: true,
       message: "Order cancelled.",
-      data: await buildOrderDto(cancelled.toObject()),
+      data: await buildOrderDto(cancelled.toObject(), {
+        admin: req.user.Role === "Admin",
+      }),
     });
   } catch (error) {
     return handleOrderError(res, error, "Cancel order");
@@ -711,7 +836,7 @@ export const updateOrderStatus = async (req, res) => {
     return res.json({
       success: true,
       message: `Order marked as ${status}.`,
-      data: await buildOrderDto(updated.toObject()),
+      data: await buildOrderDto(updated.toObject(), { admin: true }),
     });
   } catch (error) {
     return handleOrderError(res, error, "Update order status");

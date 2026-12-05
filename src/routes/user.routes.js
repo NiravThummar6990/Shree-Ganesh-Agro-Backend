@@ -13,12 +13,26 @@ import {
 } from "../controllers/user.controller.js";
 
 import { verifyJWT } from "../middlewares/auth.middleware.js";
+import {
+  changePasswordLimiter,
+  forgotPasswordAccountLimiter,
+  forgotPasswordIpLimiter,
+  loginAccountLimiter,
+  loginIpLimiter,
+  registerLimiter,
+  resetPasswordLimiter,
+} from "../middlewares/rate-limit.middleware.js";
 
 const router = Router();
 
 // Register and Login
-router.post("/register", upload.single("Avatar"), registerUser);
-router.post("/login", loginUser);
+router.post(
+  "/register",
+  registerLimiter,
+  upload.single("Avatar"),
+  registerUser
+);
+router.post("/login", loginIpLimiter, loginAccountLimiter, loginUser);
 
 // Logout
 router.post("/logout", verifyJWT, logoutUser);
@@ -28,9 +42,21 @@ router.get("/me", verifyJWT, getCurrentUser);
 router.patch("/me", verifyJWT, updateUserProfile);
 
 // Forgot and Reset Password
-router.post("/forgot-password", forgotPassword);
-router.post("/reset-password", resetPassword);
-router.patch("/change-password", verifyJWT, changePassword);
+router.post(
+  "/forgot-password",
+  forgotPasswordIpLimiter,
+  forgotPasswordAccountLimiter,
+  forgotPassword
+);
+router.post("/reset-password", resetPasswordLimiter, resetPassword);
+
+// Change password (logged-in user)
+router.patch(
+  "/change-password",
+  verifyJWT,
+  changePasswordLimiter,
+  changePassword
+);
 
 router.patch("/avatar", verifyJWT, upload.single("avatar"), updateAvatar);
 

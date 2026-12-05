@@ -56,6 +56,12 @@ const userSchema = new mongoose.Schema(
       type: Date,
       select: false,
     },
+    // Set whenever the password changes. Login tokens issued before this
+    // moment are no longer accepted.
+    passwordChangedAt: {
+      type: Date,
+      select: false,
+    },
   },
   { timestamps: true }
 );
@@ -65,6 +71,10 @@ userSchema.pre("save", async function () {
   if (!this.isModified("Password")) return;
 
   this.Password = await bcrypt.hash(this.Password, 12);
+
+  if (!this.isNew) {
+    this.passwordChangedAt = new Date();
+  }
 });
 
 const User = mongoose.model("User", userSchema);

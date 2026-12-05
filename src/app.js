@@ -1,6 +1,12 @@
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
+import helmet from "helmet";
+import mongoose from "mongoose";
+
+import { apiLimiter } from "./middlewares/rate-limit.middleware.js";
+import { requireTrustedOrigin } from "./middlewares/origin.middleware.js";
+import { rejectUnsafeKeys } from "./middlewares/sanitize.middleware.js";
 
 import chatRouter from "./routes/chat.js";
 import userRouter from "./routes/user.routes.js";
@@ -10,6 +16,17 @@ import productRouter from "./routes/product.routes.js";
 import orderRouter from "./routes/order.routes.js";
 
 const app = express();
+
+// Behind a hosting proxy (Render, Railway, ...) the real visitor IP is in the
+// X-Forwarded-For header. Needed for rate limiting. TRUST_PROXY = number of
+// proxies in front of the app.
+const trustProxy = Number(
+  process.env.TRUST_PROXY ?? (process.env.NODE_ENV === "production" ? 1 : 0)
+);
+app.set("trust proxy", Number.isInteger(trustProxy) ? trustProxy : 0);
+
+// Security headers (also removes X-Powered-By)
+app.use(helmet());
 
 // Allowed frontend origins:
 // - CORS_ORIGIN (comma separated) and FRONTEND_URL from .env
@@ -26,15 +43,32 @@ const allowedOrigins = [
   .map(clean)
   .filter(Boolean);
 
+const trustedOrigins = [...new Set(allowedOrigins)];
+
 app.use(
   cors({
-    origin: [...new Set(allowedOrigins)],
+    origin: trustedOrigins,
     credentials: true,
   })
 );
 
+// For uptime checks of the hosting service. Not rate limited.
+app.get("/api/v1/health", (req, res) => {
+  const databaseUp = mongoose.connection.readyState === 1;
+
+  return res.status(databaseUp ? 200 : 503).json({
+    status: databaseUp ? "ok" : "unavailable",
+    database: databaseUp ? "up" : "down",
+  });
+});
+
+// Blocks logged-in requests that come from other websites (CSRF)
+app.use("/api", requireTrustedOrigin(trustedOrigins));
+app.use("/api", apiLimiter);
+
 app.use(express.json({ limit: "16kb" }));
 app.use(express.urlencoded({ extended: true, limit: "16kb" }));
+app.use(rejectUnsafeKeys);
 app.use(express.static("public"));
 app.use(cookieParser());
 
@@ -49,6 +83,11 @@ app.use("/api/v1/products", productRouter);
 
 // ORDERS
 app.use("/api/v1/orders", orderRouter);
+
+// Unknown API address: JSON instead of Express's default HTML page
+app.use("/api", (req, res) =>
+  res.status(404).json({ success: false, message: "Route not found." })
+);
 
 // Error handler: always answer with JSON (upload errors, bad JSON, ...)
 app.use((err, req, res, next) => {
