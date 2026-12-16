@@ -7,6 +7,8 @@ import mongoose from "mongoose";
 import { apiLimiter } from "./middlewares/rate-limit.middleware.js";
 import { requireTrustedOrigin } from "./middlewares/origin.middleware.js";
 import { rejectUnsafeKeys } from "./middlewares/sanitize.middleware.js";
+import { buildCspDirectives } from "./config/csp.js";
+import { mountClient } from "./utils/serveClient.js";
 
 import chatRouter from "./routes/chat.js";
 import userRouter from "./routes/user.routes.js";
@@ -25,8 +27,18 @@ const trustProxy = Number(
 );
 app.set("trust proxy", Number.isInteger(trustProxy) ? trustProxy : 0);
 
-// Security headers (also removes X-Powered-By)
-app.use(helmet());
+// Security headers (also removes X-Powered-By).
+// CSP_REPORT_ONLY=true only reports problems in the browser console instead of
+// blocking, which is handy when something looks broken after a deploy.
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: buildCspDirectives(),
+      reportOnly: process.env.CSP_REPORT_ONLY === "true",
+    },
+  })
+);
 
 // Allowed frontend origins:
 // - CORS_ORIGIN (comma separated) and FRONTEND_URL from .env
@@ -51,6 +63,13 @@ app.use(
     credentials: true,
   })
 );
+
+// Answers can contain private data (orders, profile), so shared caches such as
+// a CDN or proxy must never keep them.
+app.use("/api", (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
 
 // For uptime checks of the hosting service. Not rate limited.
 app.get("/api/v1/health", (req, res) => {
@@ -88,6 +107,9 @@ app.use("/api/v1/orders", orderRouter);
 app.use("/api", (req, res) =>
   res.status(404).json({ success: false, message: "Route not found." })
 );
+
+// The website itself (only when a built copy exists in ./client)
+mountClient(app);
 
 // Error handler: always answer with JSON (upload errors, bad JSON, ...)
 app.use((err, req, res, next) => {

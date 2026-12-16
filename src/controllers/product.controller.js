@@ -2,6 +2,7 @@ import Product from "../models/product.model.js";
 import Category from "../models/category.model.js";
 import Subcategory from "../models/subcategory.model.js";
 import Brand from "../models/brand.model.js";
+import Orderitem from "../models/orderitem.model.js";
 // Registers the "Offer" model. Product.Offer_id is populated below, and
 // Mongoose can only populate models that have been imported somewhere.
 import "../models/offer.model.js";
@@ -238,6 +239,10 @@ const listProducts =
 
       if (featured === "true") filter.isFeatured = true;
 
+      if (admin && ["true", "false"].includes(req.query.active)) {
+        filter.isActive = req.query.active === "true";
+      }
+
       if (admin && req.query.lowStock === "true") {
         filter.$expr = { $lte: ["$Stock", "$lowStockLimit"] };
       }
@@ -304,6 +309,39 @@ export const getProduct = async (req, res) => {
     return res.json({ success: true, data: product });
   } catch (error) {
     console.error("Get product error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Could not load product.",
+    });
+  }
+};
+
+// Get one product by id, active or not (admin)
+export const getAdminProduct = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!isObjectId(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid product ID.",
+      });
+    }
+
+    const product = await Product.findById(id)
+      .select("-__v")
+      .populate(populateOptions);
+
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        message: "Product not found.",
+      });
+    }
+
+    return res.json({ success: true, data: product });
+  } catch (error) {
+    console.error("Get admin product error:", error.message);
     return res.status(500).json({
       success: false,
       message: "Could not load product.",
@@ -528,6 +566,16 @@ export const deleteProduct = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Invalid product ID.",
+      });
+    }
+
+    // Old orders point to this product. Deleting it would break that history,
+    // so a product that was ever ordered can only be made inactive.
+    if (await Orderitem.exists({ Product_id: id })) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "This product is part of existing orders, so it cannot be deleted. Set it to inactive instead.",
       });
     }
 

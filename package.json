@@ -4,9 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "start": "node src/index.js",
     "dev": "nodemon src/index.js",
-    "seed": "node src/scripts/seed.js"
+    "seed": "node src/scripts/seed.js",
+    "build:client": "node scripts/build-client.mjs"
   },
+  "engines": { "node": ">=20" },
   "keywords": [],
   "type": "module",
   "author": "",

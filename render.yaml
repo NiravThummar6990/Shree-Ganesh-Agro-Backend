@@ -1,0 +1,41 @@
+# Render "Blueprint": creates the web service with these settings.
+# Dashboard > New > Blueprint > pick this repository.
+services:
+  - type: web
+    name: shree-ganesh-agro
+    runtime: node
+    plan: free
+    # npm works whether or not pnpm-lock.yaml is up to date
+    buildCommand: npm install --omit=dev
+    startCommand: node src/index.js
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: NODE_ENV
+        value: production
+      # Render makes a long random secret for you
+      - key: ACCESS_TOKEN_SECRET
+        generateValue: true
+      # Fill these in the Render dashboard (they are secrets):
+      - key: MONGODB_URI
+        sync: false
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: 587
+      - key: SMTP_SECURE
+        value: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false

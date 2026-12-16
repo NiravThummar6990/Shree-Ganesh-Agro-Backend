@@ -4,6 +4,7 @@ import upload from "../middlewares/upload.middleware.js";
 import {
   getProducts,
   getAdminProducts,
+  getAdminProduct,
   getProduct,
   createProduct,
   updateProduct,
@@ -19,6 +20,7 @@ router.get("/", getProducts);
 
 // Admin list (includes inactive products). Must be before "/:idOrSlug".
 router.get("/admin/all", verifyJWT, verifyAdmin, getAdminProducts);
+router.get("/admin/:id", verifyJWT, verifyAdmin, getAdminProduct);
 
 router.get("/:idOrSlug", getProduct);
 

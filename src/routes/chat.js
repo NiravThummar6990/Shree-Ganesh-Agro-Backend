@@ -108,8 +108,7 @@ router.post("/", chatMessageLimiter, async (req, res) => {
       console.error("Ollama error:", details);
 
       return res.status(502).json({
-        message:
-          "AI service is unavailable. Please check whether Ollama is running and the model is installed.",
+        message: "The AI assistant is not available right now.",
       });
     }
 
@@ -138,6 +137,14 @@ router.post("/", chatMessageLimiter, async (req, res) => {
     if (error?.name === "TimeoutError") {
       return res.status(504).json({
         message: "The AI took too long to answer. Please try again.",
+      });
+    }
+
+    // Ollama (the AI server) is not reachable: for example on a hosting
+    // service that does not run it.
+    if (error?.cause?.code === "ECONNREFUSED" || error?.message === "fetch failed") {
+      return res.status(503).json({
+        message: "The AI assistant is not available right now.",
       });
     }
 

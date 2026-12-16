@@ -14,14 +14,13 @@ const createAccessToken = (user) =>
 
 const isProduction = process.env.NODE_ENV === "production";
 
-// When the website and the API are on different domains the cookie must be
-// SameSite=None (and Secure). Set COOKIE_SAMESITE=lax if both share one site.
+// The website is served by this same server, so the login cookie is a normal
+// first-party cookie and Lax is the safest choice. Only when the website is
+// hosted on a DIFFERENT domain set COOKIE_SAMESITE=none (needs https).
 const SAME_SITE_VALUES = ["lax", "strict", "none"];
 const sameSite = SAME_SITE_VALUES.includes(process.env.COOKIE_SAMESITE)
   ? process.env.COOKIE_SAMESITE
-  : isProduction
-    ? "none"
-    : "lax";
+  : "lax";
 
 const cookieBase = {
   httpOnly: true,
@@ -376,7 +375,8 @@ export const forgotPassword = async (req, res) => {
 
     await user.save();
 
-    const baseUrl = process.env.FRONTEND_URL;
+    // Render fills in RENDER_EXTERNAL_URL (the public address) by itself.
+    const baseUrl = process.env.FRONTEND_URL || process.env.RENDER_EXTERNAL_URL;
 
     if (!baseUrl) {
       user.resetPasswordToken = undefined;

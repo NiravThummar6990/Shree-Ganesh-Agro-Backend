@@ -16,8 +16,15 @@ export const validateEnv = () => {
       problems.push("ACCESS_TOKEN_SECRET must be at least 32 characters.");
     }
 
-    if (!process.env.FRONTEND_URL && !process.env.CORS_ORIGIN) {
-      problems.push("FRONTEND_URL (or CORS_ORIGIN) is required in production.");
+    // The public address is needed for the link in password reset emails.
+    if (
+      !process.env.FRONTEND_URL &&
+      !process.env.CORS_ORIGIN &&
+      !process.env.RENDER_EXTERNAL_URL
+    ) {
+      problems.push(
+        "FRONTEND_URL (the public address of the website) is required in production."
+      );
     }
   }
 
