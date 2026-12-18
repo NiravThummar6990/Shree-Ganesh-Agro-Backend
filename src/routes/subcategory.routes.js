@@ -3,6 +3,7 @@ import { Router } from "express";
 import {
   createSubcategory,
   getAllSubcategories,
+  getAdminSubcategories,
   getSubcategoryById,
   updateSubcategory,
   deleteSubcategory,
@@ -14,6 +15,7 @@ const router = Router();
 
 // Public
 router.get("/", getAllSubcategories);
+router.get("/admin/all", verifyJWT, verifyAdmin, getAdminSubcategories);
 router.get("/:id", getSubcategoryById);
 
 // Admin only

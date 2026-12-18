@@ -8,9 +8,21 @@ const offerSchema = new mongoose.Schema(
       trim: true,
     },
 
+    Title_gu: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
     Description: {
       type: String,
       required: true,
+      trim: true,
+    },
+
+    Description_gu: {
+      type: String,
+      default: null,
       trim: true,
     },
 
@@ -47,6 +59,9 @@ const offerSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+offerSchema.index({ isActive: 1, startDate: 1, endDate: 1 });
+offerSchema.index({ Product_id: 1 });
 
 const Offer = mongoose.model("Offer", offerSchema);
 

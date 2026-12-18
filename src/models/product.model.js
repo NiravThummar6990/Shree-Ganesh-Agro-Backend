@@ -20,6 +20,12 @@ const productSchema = new mongoose.Schema(
       trim: true,
     },
 
+    Name_gu: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
     Slug: {
       type: String,
       unique: true,
@@ -28,6 +34,12 @@ const productSchema = new mongoose.Schema(
     },
 
     Description: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    Description_gu: {
       type: String,
       default: null,
       trim: true,
@@ -93,6 +105,12 @@ const productSchema = new mongoose.Schema(
       trim: true,
     },
 
+    Unit_gu: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
     Weight: {
       type: Number,
       required: true,
@@ -122,6 +140,10 @@ const productSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+productSchema.index({ isActive: 1, Subcategory_id: 1, createdAt: -1 });
+productSchema.index({ isActive: 1, isFeatured: 1 });
+productSchema.index({ isActive: 1, Price: 1 });
 
 const Product = mongoose.model("Product", productSchema);
 

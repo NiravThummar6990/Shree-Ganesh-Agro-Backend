@@ -40,6 +40,18 @@ const orderSchema = new mongoose.Schema(
         trim: true,
       },
 
+      Taluka: {
+        type: String,
+        trim: true,
+        default: "",
+      },
+
+      District: {
+        type: String,
+        trim: true,
+        default: "",
+      },
+
       State: {
         type: String,
         required: true,
@@ -83,6 +95,50 @@ const orderSchema = new mongoose.Schema(
     idempotencyKey: {
       type: String,
       trim: true,
+    },
+
+    razorpayOrderId: {
+      type: String,
+      trim: true,
+      default: undefined,
+    },
+
+    deliveryOtp: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
+    courierName: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    trackingNumber: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    confirmedAt: {
+      type: Date,
+      default: null,
+    },
+
+    processingAt: {
+      type: Date,
+      default: null,
+    },
+
+    shippedAt: {
+      type: Date,
+      default: null,
+    },
+
+    deliveredAt: {
+      type: Date,
+      default: null,
     },
 
     Status: {

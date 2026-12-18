@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-const orderitemSchema = new mongoose.Schema(
+const orderItemSchema = new mongoose.Schema(
   {
     Order_id: {
       type: mongoose.Schema.Types.ObjectId,
@@ -44,6 +44,12 @@ const orderitemSchema = new mongoose.Schema(
       default: "",
     },
 
+    productNameGu: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
     productImage: {
       type: String,
       trim: true,
@@ -55,14 +61,21 @@ const orderitemSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+
+    Unit_gu: {
+      type: String,
+      trim: true,
+      default: "",
+    },
   },
   {
     timestamps: true,
   }
 );
 
-orderitemSchema.index({ Order_id: 1 });
+orderItemSchema.index({ Order_id: 1 });
+orderItemSchema.index({ Product_id: 1 });
 
-const Orderitem = mongoose.model("Orderitem", orderitemSchema);
+const Orderitem = mongoose.model("Orderitem", orderItemSchema);
 
 export default Orderitem;

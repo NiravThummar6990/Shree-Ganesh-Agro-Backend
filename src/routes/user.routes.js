@@ -1,5 +1,6 @@
 import { Router } from "express";
 import upload from "../middlewares/upload.middleware.js";
+import { rejectUnsafeKeys } from "../middlewares/sanitize.middleware.js";
 import { updateAvatar } from "../controllers/avatar.controller.js";
 import {
   registerUser,
@@ -10,9 +11,11 @@ import {
   forgotPassword,
   resetPassword,
   changePassword,
+  getAdminUsers,
+  updateAdminUserStatus,
 } from "../controllers/user.controller.js";
 
-import { verifyJWT } from "../middlewares/auth.middleware.js";
+import { verifyJWT, verifyAdmin } from "../middlewares/auth.middleware.js";
 import {
   changePasswordLimiter,
   forgotPasswordAccountLimiter,
@@ -30,6 +33,7 @@ router.post(
   "/register",
   registerLimiter,
   upload.single("Avatar"),
+  rejectUnsafeKeys,
   registerUser
 );
 router.post("/login", loginIpLimiter, loginAccountLimiter, loginUser);
@@ -59,5 +63,9 @@ router.patch(
 );
 
 router.patch("/avatar", verifyJWT, upload.single("avatar"), updateAvatar);
+
+// Admin user management
+router.get("/admin/all", verifyJWT, verifyAdmin, getAdminUsers);
+router.patch("/admin/:id/status", verifyJWT, verifyAdmin, updateAdminUserStatus);
 
 export default router;

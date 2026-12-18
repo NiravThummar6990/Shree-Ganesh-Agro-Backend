@@ -36,6 +36,9 @@ const reviewSchema = new mongoose.Schema(
   }
 );
 
+reviewSchema.index({ User_id: 1, Product_id: 1 }, { unique: true });
+reviewSchema.index({ Product_id: 1, createdAt: -1 });
+
 const Review = mongoose.model("Review", reviewSchema);
 
 export default Review;

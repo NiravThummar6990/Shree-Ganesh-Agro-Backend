@@ -1,6 +1,9 @@
 import Category from "../models/category.model.js";
 import Subcategory from "../models/subcategory.model.js";
 import { slugify, uniqueSlug } from "../utils/slugify.js";
+import { deleteImages, uploadImages } from "../utils/imageUpload.js";
+
+const IMAGE_FOLDER = "shree-ganesh-agro/Categories";
 
 const isObjectId = (value) =>
   typeof value === "string" && /^[a-f\d]{24}$/i.test(value);
@@ -15,7 +18,7 @@ const serverError = (res, context, error, message) => {
   return fail(res, 500, message);
 };
 
-// Only { url, public_id } made of text is accepted for the image.
+// Only { url, public_id } made of text is accepted for JSON image payloads.
 const readImage = (value) => {
   if (
     value === null ||
@@ -31,8 +34,6 @@ const readImage = (value) => {
   return { url: value.url, public_id: value.public_id };
 };
 
-// Validates the fields that are present in `body`.
-// Returns { data } or { error }.
 const parseCategoryFields = (body, isCreate) => {
   const data = {};
 
@@ -46,12 +47,45 @@ const parseCategoryFields = (body, isCreate) => {
     data.Name = name;
   }
 
-  if (body.Description !== undefined) {
-    if (typeof body.Description !== "string" || body.Description.length > 500) {
-      return { error: "Description must be text of 500 characters or less." };
+  if (body.Name_gu !== undefined) {
+    if (body.Name_gu === null) {
+      data.Name_gu = null;
+    } else if (
+      typeof body.Name_gu !== "string" ||
+      body.Name_gu.trim().length > 100
+    ) {
+      return { error: "Gujarati name must be text of 100 characters or less." };
+    } else {
+      data.Name_gu = body.Name_gu.trim() || null;
     }
+  }
 
-    data.Description = body.Description.trim() || null;
+  if (body.Description !== undefined) {
+    if (body.Description === null) {
+      data.Description = null;
+    } else if (
+      typeof body.Description !== "string" ||
+      body.Description.length > 500
+    ) {
+      return { error: "Description must be text of 500 characters or less." };
+    } else {
+      data.Description = body.Description.trim() || null;
+    }
+  }
+
+  if (body.Description_gu !== undefined) {
+    if (body.Description_gu === null) {
+      data.Description_gu = null;
+    } else if (
+      typeof body.Description_gu !== "string" ||
+      body.Description_gu.length > 500
+    ) {
+      return {
+        error: "Gujarati description must be text of 500 characters or less.",
+      };
+    } else {
+      data.Description_gu = body.Description_gu.trim() || null;
+    }
   }
 
   if (body.Image !== undefined) {
@@ -73,6 +107,8 @@ const parseCategoryFields = (body, isCreate) => {
 
 // Create category (admin)
 export const createCategory = async (req, res) => {
+  let uploaded = [];
+
   try {
     const body = req.body ?? {};
     const { data, error } = parseCategoryFields(body, true);
@@ -84,6 +120,11 @@ export const createCategory = async (req, res) => {
         ? slugify(body.Slug)
         : await uniqueSlug(Category, data.Name, "category");
 
+    if (req.file) {
+      uploaded = await uploadImages([req.file], IMAGE_FOLDER);
+      data.Image = uploaded[0];
+    }
+
     const category = await Category.create(data);
 
     return res.status(201).json({
@@ -92,18 +133,27 @@ export const createCategory = async (req, res) => {
       data: category,
     });
   } catch (error) {
+    await deleteImages(uploaded.map((img) => img.public_id));
+
     if (error.code === 11000) {
       return fail(res, 409, "A category with this name or slug already exists.");
     }
 
-    return serverError(res, "Create category", error, "Could not create category.");
+    return serverError(
+      res,
+      "Create category",
+      error,
+      "Could not create category."
+    );
   }
 };
 
-// List categories (public)
+// List active categories (public)
 export const getAllCategories = async (req, res) => {
   try {
-    const categories = await Category.find().sort({ Name: 1 });
+    const categories = await Category.find({ isActive: true }).sort({
+      Name: 1,
+    });
 
     return res.json({
       success: true,
@@ -111,18 +161,60 @@ export const getAllCategories = async (req, res) => {
       data: categories,
     });
   } catch (error) {
-    return serverError(res, "List categories", error, "Could not load categories.");
+    return serverError(
+      res,
+      "List categories",
+      error,
+      "Could not load categories."
+    );
   }
 };
 
-// Get one category (public)
+// List all categories with subcategory counts (admin)
+export const getAdminCategories = async (req, res) => {
+  try {
+    const [categories, subCounts] = await Promise.all([
+      Category.find().sort({ Name: 1 }).lean(),
+      Subcategory.aggregate([
+        { $group: { _id: "$Category_id", count: { $sum: 1 } } },
+      ]),
+    ]);
+
+    const countByCat = new Map(
+      subCounts.map((row) => [String(row._id), row.count])
+    );
+
+    const data = categories.map((cat) => ({
+      ...cat,
+      subcategoryCount: countByCat.get(String(cat._id)) ?? 0,
+    }));
+
+    return res.json({
+      success: true,
+      count: data.length,
+      data,
+    });
+  } catch (error) {
+    return serverError(
+      res,
+      "List admin categories",
+      error,
+      "Could not load categories."
+    );
+  }
+};
+
+// Get one active category (public)
 export const getCategoryById = async (req, res) => {
   try {
     if (!isObjectId(req.params.id)) {
       return fail(res, 400, "Invalid category ID.");
     }
 
-    const category = await Category.findById(req.params.id);
+    const category = await Category.findOne({
+      _id: req.params.id,
+      isActive: true,
+    });
 
     if (!category) return fail(res, 404, "Category not found.");
 
@@ -132,12 +224,17 @@ export const getCategoryById = async (req, res) => {
   }
 };
 
-// Update category (admin). Only the fields that are sent are changed.
+// Update category (admin)
 export const updateCategory = async (req, res) => {
+  let uploaded = [];
+
   try {
     if (!isObjectId(req.params.id)) {
       return fail(res, 400, "Invalid category ID.");
     }
+
+    const existing = await Category.findById(req.params.id);
+    if (!existing) return fail(res, 404, "Category not found.");
 
     const body = req.body ?? {};
     const { data, error } = parseCategoryFields(body, false);
@@ -152,6 +249,15 @@ export const updateCategory = async (req, res) => {
       data.Slug = slug;
     }
 
+    const oldPublicId = existing.Image?.public_id;
+
+    if (req.file) {
+      uploaded = await uploadImages([req.file], IMAGE_FOLDER);
+      data.Image = uploaded[0];
+    } else if (body.removeImage === "true" || body.removeImage === true) {
+      data.Image = { url: "", public_id: "" };
+    }
+
     if (Object.keys(data).length === 0) {
       return fail(res, 400, "Nothing to update.");
     }
@@ -161,7 +267,12 @@ export const updateCategory = async (req, res) => {
       runValidators: true,
     });
 
-    if (!category) return fail(res, 404, "Category not found.");
+    if (
+      oldPublicId &&
+      (uploaded.length > 0 || body.removeImage === "true" || body.removeImage === true)
+    ) {
+      await deleteImages([oldPublicId]);
+    }
 
     return res.json({
       success: true,
@@ -169,11 +280,18 @@ export const updateCategory = async (req, res) => {
       data: category,
     });
   } catch (error) {
+    await deleteImages(uploaded.map((img) => img.public_id));
+
     if (error.code === 11000) {
       return fail(res, 409, "A category with this name or slug already exists.");
     }
 
-    return serverError(res, "Update category", error, "Could not update category.");
+    return serverError(
+      res,
+      "Update category",
+      error,
+      "Could not update category."
+    );
   }
 };
 
@@ -200,11 +318,20 @@ export const deleteCategory = async (req, res) => {
 
     if (!category) return fail(res, 404, "Category not found.");
 
+    if (category.Image?.public_id) {
+      await deleteImages([category.Image.public_id]);
+    }
+
     return res.json({
       success: true,
       message: "Category deleted successfully.",
     });
   } catch (error) {
-    return serverError(res, "Delete category", error, "Could not delete category.");
+    return serverError(
+      res,
+      "Delete category",
+      error,
+      "Could not delete category."
+    );
   }
 };

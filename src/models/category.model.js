@@ -8,6 +8,12 @@ const categorySchema = new mongoose.Schema(
       trim: true,
     },
 
+    Name_gu: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
     Slug: {
       type: String,
       required: true,
@@ -17,6 +23,12 @@ const categorySchema = new mongoose.Schema(
     },
 
     Description: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    Description_gu: {
       type: String,
       default: null,
       trim: true,

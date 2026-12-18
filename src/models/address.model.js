@@ -28,6 +28,16 @@ const addressSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    Taluka: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    District: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     State: {
       type: String,
       required: true,

@@ -1,23 +1,7 @@
-import { v2 as cloudinary } from "cloudinary";
 import User from "../models/user.model.js";
+import { deleteImages, uploadImages } from "../utils/imageUpload.js";
 
-// Upload image buffer to Cloudinary
-const uploadToCloudinary = (buffer) => {
-  return new Promise((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream(
-      {
-        folder: "shree-ganesh-agro/Avatars",
-        resource_type: "image",
-      },
-      (error, result) => {
-        if (error) return reject(error);
-        resolve(result);
-      }
-    );
-
-    stream.end(buffer);
-  });
-};
+const AVATAR_FOLDER = "shree-ganesh-agro/Avatars";
 
 export const updateAvatar = async (req, res) => {
   try {
@@ -25,12 +9,14 @@ export const updateAvatar = async (req, res) => {
 
     if (!userId) {
       return res.status(401).json({
+        success: false,
         message: "Please login first.",
       });
     }
 
     if (!req.file) {
       return res.status(400).json({
+        success: false,
         message: "Please select an image.",
       });
     }
@@ -39,31 +25,29 @@ export const updateAvatar = async (req, res) => {
 
     if (!user) {
       return res.status(404).json({
+        success: false,
         message: "User not found.",
       });
     }
 
-    const uploadedImage = await uploadToCloudinary(req.file.buffer);
-
-    // Delete old Cloudinary Avatar after new upload succeeds
+    const [uploadedImage] = await uploadImages([req.file], AVATAR_FOLDER);
     const oldPublicId = user.Avatar?.public_id;
 
     user.Avatar = {
-      url: uploadedImage.secure_url,
+      url: uploadedImage.url,
       public_id: uploadedImage.public_id,
     };
 
     await user.save();
 
     if (oldPublicId) {
-      cloudinary.uploader
-        .destroy(oldPublicId)
-        .catch((error) =>
-          console.error("Old Avatar cleanup failed:", error.message)
-        );
+      deleteImages([oldPublicId]).catch((error) =>
+        console.error("Old Avatar cleanup failed:", error.message)
+      );
     }
 
     return res.status(200).json({
+      success: true,
       message: "Avatar updated successfully.",
       Avatar: user.Avatar,
     });
@@ -71,6 +55,7 @@ export const updateAvatar = async (req, res) => {
     console.error("Avatar upload error:", error);
 
     return res.status(500).json({
+      success: false,
       message: "Unable to update Avatar.",
     });
   }

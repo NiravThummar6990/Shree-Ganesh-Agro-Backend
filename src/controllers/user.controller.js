@@ -1,9 +1,10 @@
 import User from "../models/user.model.js";
+import Order from "../models/order.model.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
 import nodemailer from "nodemailer";
-import cloudinary from "../config/cloudinary.js";
+import { deleteImages, uploadImages } from "../utils/imageUpload.js";
 
 const createAccessToken = (user) =>
   jwt.sign(
@@ -35,6 +36,11 @@ const cookieOptions = {
 };
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_PATTERN = /^[0-9+()\-\s]{7,20}$/;
+const AVATAR_FOLDER = "shree-ganesh-agro/Avatars";
+const isObjectId = (value) =>
+  typeof value === "string" && /^[a-f\d]{24}$/i.test(value);
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Bcrypt only reads the first 72 bytes of a password.
 const MAX_PASSWORD_BYTES = 72;
@@ -87,7 +93,15 @@ export const registerUser = async (req, res) => {
 
     if (Email.trim().length > 254 || !EMAIL_PATTERN.test(Email.trim())) {
       return res.status(400).json({
+        success: false,
         message: "Please enter a valid email address.",
+      });
+    }
+
+    if (!PHONE_PATTERN.test(Phone.trim())) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid phone number (7 to 20 characters).",
       });
     }
 
@@ -115,22 +129,8 @@ export const registerUser = async (req, res) => {
 
     // Upload avatar to Cloudinary if provided
     if (req.file) {
-      const result = await new Promise((resolve, reject) => {
-        const stream = cloudinary.uploader.upload_stream(
-          {
-            folder: "shree-ganesh-agro/Avatars",
-            resource_type: "image",
-          },
-          (error, result) => {
-            if (error) return reject(error);
-            resolve(result);
-          }
-        );
-
-        stream.end(req.file.buffer);
-      });
-
-      uploadedImage = result;
+      const [uploaded] = await uploadImages([req.file], AVATAR_FOLDER);
+      uploadedImage = uploaded;
     }
 
     const user = await User.create({
@@ -141,7 +141,7 @@ export const registerUser = async (req, res) => {
       Role: "User",
       ...(uploadedImage && {
         Avatar: {
-          url: uploadedImage.secure_url,
+          url: uploadedImage.url,
           public_id: uploadedImage.public_id,
         },
       }),
@@ -166,11 +166,9 @@ export const registerUser = async (req, res) => {
   } catch (error) {
     // Remove uploaded image if registration fails afterward
     if (uploadedImage?.public_id) {
-      cloudinary.uploader
-        .destroy(uploadedImage.public_id)
-        .catch((cleanupError) => {
-          console.error("Cloudinary cleanup error:", cleanupError.message);
-        });
+      deleteImages([uploadedImage.public_id]).catch((cleanupError) => {
+        console.error("Cloudinary cleanup error:", cleanupError.message);
+      });
     }
 
     if (error.code === 11000) {
@@ -259,43 +257,55 @@ export const logoutUser = (req, res) => {
 };
 
 export const getCurrentUser = async (req, res) => {
-  const user = await User.findById(req.user._id).select(
-    "fullName Email Phone Avatar Role isVerified isBlocked createdAt updatedAt"
-  );
+  try {
+    const user = await User.findById(req.user._id).select(
+      "fullName Email Phone Avatar Role isVerified isBlocked createdAt updatedAt"
+    );
 
-  if (!user || user.isBlocked) {
-    return res.status(401).json({ message: "User not available." });
+    if (!user || user.isBlocked) {
+      return res
+        .status(401)
+        .json({ success: false, message: "User not available." });
+    }
+
+    return res.json({ success: true, user });
+  } catch (error) {
+    console.error("Get current user error:", error.message);
+    return res
+      .status(500)
+      .json({ success: false, message: "Could not load user." });
   }
-
-  return res.json({ user });
 };
 
 export const updateUserProfile = async (req, res) => {
   try {
-    const { fullName, Phone } = req.body;
+    const body = req.body ?? {};
+    const { fullName, Phone } = body;
 
     // Allow only the fields supported by this endpoint.
     const allowedFields = ["fullName", "Phone"];
-    const submittedFields = Object.keys(req.body ?? {});
+    const submittedFields = Object.keys(body);
 
     if (
       submittedFields.length === 0 ||
       submittedFields.some((field) => !allowedFields.includes(field))
     ) {
       return res.status(400).json({
+        success: false,
         message: "Only fullName and Phone can be updated.",
       });
     }
 
     const updates = {};
 
-    if (Object.hasOwn(req.body, "fullName")) {
+    if (Object.hasOwn(body, "fullName")) {
       if (
         typeof fullName !== "string" ||
         fullName.trim().length < 2 ||
         fullName.trim().length > 100
       ) {
         return res.status(400).json({
+          success: false,
           message: "Name must be between 2 and 100 characters.",
         });
       }
@@ -303,13 +313,10 @@ export const updateUserProfile = async (req, res) => {
       updates.fullName = fullName.trim();
     }
 
-    if (Object.hasOwn(req.body, "Phone")) {
-      if (
-        typeof Phone !== "string" ||
-        Phone.trim().length < 7 ||
-        Phone.trim().length > 20
-      ) {
+    if (Object.hasOwn(body, "Phone")) {
+      if (typeof Phone !== "string" || !PHONE_PATTERN.test(Phone.trim())) {
         return res.status(400).json({
+          success: false,
           message: "Please enter a valid phone number.",
         });
       }
@@ -321,18 +328,22 @@ export const updateUserProfile = async (req, res) => {
       req.user._id,
       { $set: updates },
       {
-        new: true,
+        returnDocument: "after",
         runValidators: true,
       }
-    ).select("fullName Email Phone Avatar Role isVerified createdAt updatedAt");
+    ).select(
+      "fullName Email Phone Avatar Role isVerified isBlocked createdAt updatedAt"
+    );
 
     if (!user || user.isBlocked) {
       return res.status(401).json({
+        success: false,
         message: "User not available.",
       });
     }
 
     return res.status(200).json({
+      success: true,
       message: "Profile updated successfully.",
       user,
     });
@@ -340,6 +351,7 @@ export const updateUserProfile = async (req, res) => {
     console.error("Update profile error:", error.message);
 
     return res.status(500).json({
+      success: false,
       message: "Could not update profile.",
     });
   }
@@ -362,7 +374,7 @@ export const forgotPassword = async (req, res) => {
       message: "If the account exists, a reset link will be sent.",
     };
 
-    if (!user) return res.json(safeResponse);
+    if (!user || user.isBlocked) return res.json(safeResponse);
 
     const rawToken = crypto.randomBytes(32).toString("hex");
 
@@ -376,7 +388,14 @@ export const forgotPassword = async (req, res) => {
     await user.save();
 
     // Render fills in RENDER_EXTERNAL_URL (the public address) by itself.
-    const baseUrl = process.env.FRONTEND_URL || process.env.RENDER_EXTERNAL_URL;
+    const corsOriginFirst = (process.env.CORS_ORIGIN || "")
+      .split(",")
+      .map((s) => s.trim())
+      .find(Boolean);
+    const baseUrl =
+      process.env.FRONTEND_URL ||
+      corsOriginFirst ||
+      process.env.RENDER_EXTERNAL_URL;
 
     if (!baseUrl) {
       user.resetPasswordToken = undefined;
@@ -415,7 +434,7 @@ export const forgotPassword = async (req, res) => {
 
 export const resetPassword = async (req, res) => {
   try {
-    const { token, Password } = req.body;
+    const { token, Password } = req.body ?? {};
 
     if (
       typeof token !== "string" ||
@@ -514,11 +533,184 @@ export const changePassword = async (req, res) => {
     // Every older login stops working. This device gets a fresh one.
     res.cookie("accessToken", createAccessToken(user), cookieOptions);
 
-    return res.json({ message: "Password changed successfully." });
+    return res.json({
+      success: true,
+      message: "Password changed successfully.",
+    });
   } catch (error) {
     console.error("Change password error:", error.message);
     return res.status(500).json({
+      success: false,
       message: "Could not change password.",
+    });
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Admin: Customer & User management
+// ---------------------------------------------------------------------------
+
+export const getAdminUsers = async (req, res) => {
+  try {
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(
+      Math.max(parseInt(req.query.limit, 10) || 15, 1),
+      50
+    );
+    const filter = {};
+
+    if (["User", "Admin"].includes(req.query.role)) {
+      filter.Role = req.query.role;
+    }
+
+    if (["true", "false"].includes(req.query.blocked)) {
+      filter.isBlocked = req.query.blocked === "true";
+    }
+
+    if (typeof req.query.q === "string" && req.query.q.trim()) {
+      const regex = new RegExp(escapeRegex(req.query.q.trim().slice(0, 60)), "i");
+      filter.$or = [{ fullName: regex }, { Email: regex }, { Phone: regex }];
+    }
+
+    const [users, total] = await Promise.all([
+      User.find(filter)
+        .select(
+          "fullName Email Phone Avatar Role isVerified isBlocked createdAt updatedAt"
+        )
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      User.countDocuments(filter),
+    ]);
+
+    const userIds = users.map((u) => u._id);
+    const orderStats =
+      userIds.length > 0
+        ? await Order.aggregate([
+            { $match: { User_id: { $in: userIds } } },
+            {
+              $group: {
+                _id: "$User_id",
+                orderCount: { $sum: 1 },
+                totalSpent: {
+                  $sum: {
+                    $cond: [
+                      { $ne: ["$Status", "Cancelled"] },
+                      "$totalAmount",
+                      0,
+                    ],
+                  },
+                },
+              },
+            },
+          ])
+        : [];
+
+    const statsByUser = new Map(
+      orderStats.map((row) => [
+        String(row._id),
+        {
+          orderCount: row.orderCount,
+          totalSpent: Math.round(row.totalSpent * 100) / 100,
+        },
+      ])
+    );
+
+    const data = users.map((user) => ({
+      ...user,
+      orderCount: statsByUser.get(String(user._id))?.orderCount ?? 0,
+      totalSpent: statsByUser.get(String(user._id))?.totalSpent ?? 0,
+    }));
+
+    return res.json({
+      success: true,
+      count: data.length,
+      total,
+      page,
+      pages: Math.ceil(total / limit),
+      data,
+    });
+  } catch (error) {
+    console.error("List admin users error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Could not load users.",
+    });
+  }
+};
+
+export const updateAdminUserStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!isObjectId(id)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid user ID." });
+    }
+
+    const body = req.body ?? {};
+    const updates = {};
+
+    if (typeof body.isBlocked === "boolean") {
+      if (id === String(req.user._id) && body.isBlocked) {
+        return res.status(400).json({
+          success: false,
+          message: "You cannot block your own account.",
+        });
+      }
+      updates.isBlocked = body.isBlocked;
+    }
+
+    if (body.Role !== undefined) {
+      if (!["User", "Admin"].includes(body.Role)) {
+        return res.status(400).json({
+          success: false,
+          message: "Role must be User or Admin.",
+        });
+      }
+      if (id === String(req.user._id) && body.Role !== "Admin") {
+        return res.status(400).json({
+          success: false,
+          message: "You cannot remove your own admin role.",
+        });
+      }
+      updates.Role = body.Role;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Nothing to update." });
+    }
+
+    const user = await User.findByIdAndUpdate(
+      id,
+      { $set: updates },
+      { returnDocument: "after", runValidators: true }
+    )
+      .select(
+        "fullName Email Phone Avatar Role isVerified isBlocked createdAt updatedAt"
+      )
+      .lean();
+
+    if (!user) {
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found." });
+    }
+
+    return res.json({
+      success: true,
+      message: "User updated successfully.",
+      data: user,
+    });
+  } catch (error) {
+    console.error("Update user status error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Could not update user.",
     });
   }
 };

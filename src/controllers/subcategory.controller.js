@@ -8,12 +8,23 @@ const isObjectId = (value) =>
 
 const toBool = (value) => value === true || value === "true";
 
-const populateCategory = { path: "Category_id", select: "Name Slug" };
+const populateCategory = {
+  path: "Category_id",
+  select: "Name Name_gu Slug isActive",
+};
 
 // Create Subcategory (admin)
 export const createSubcategory = async (req, res) => {
   try {
-    const { Name, Slug, Description, Category_id, isActive } = req.body ?? {};
+    const {
+      Name,
+      Name_gu,
+      Slug,
+      Description,
+      Description_gu,
+      Category_id,
+      isActive,
+    } = req.body ?? {};
 
     if (typeof Name !== "string" || Name.trim().length < 2) {
       return res.status(400).json({
@@ -43,11 +54,20 @@ export const createSubcategory = async (req, res) => {
 
     const subcategory = await Subcategory.create({
       Name: Name.trim(),
+      Name_gu:
+        typeof Name_gu === "string" ? Name_gu.trim() || null : null,
       Slug: slug,
-      Description: Description?.trim() || null,
+      Description:
+        typeof Description === "string" ? Description.trim() || null : null,
+      Description_gu:
+        typeof Description_gu === "string"
+          ? Description_gu.trim() || null
+          : null,
       Category_id,
       isActive: isActive === undefined ? true : toBool(isActive),
     });
+
+    await subcategory.populate(populateCategory);
 
     return res.status(201).json({
       success: true,
@@ -70,18 +90,28 @@ export const createSubcategory = async (req, res) => {
   }
 };
 
-// List Subcategories (public). Optional ?category=<slug or id>
+// List active Subcategories (public). Optional ?category=<slug or id>
 export const getAllSubcategories = async (req, res) => {
   try {
-    const filter = {};
+    const activeCategoryIds = await Category.find({ isActive: true }).distinct(
+      "_id"
+    );
+    const filter = { isActive: true, Category_id: { $in: activeCategoryIds } };
     const { category } = req.query;
 
     if (typeof category === "string" && category) {
       if (isObjectId(category)) {
+        const isActiveCategory = activeCategoryIds.some(
+          (id) => String(id) === category
+        );
+        if (!isActiveCategory) {
+          return res.json({ success: true, count: 0, data: [] });
+        }
         filter.Category_id = category;
       } else {
         const found = await Category.findOne({
           Slug: category.toLowerCase(),
+          isActive: true,
         }).select("_id");
 
         if (!found) {
@@ -110,7 +140,40 @@ export const getAllSubcategories = async (req, res) => {
   }
 };
 
-// Get one Subcategory (public)
+// List all Subcategories with product counts (admin)
+export const getAdminSubcategories = async (req, res) => {
+  try {
+    const [subcategories, productCounts] = await Promise.all([
+      Subcategory.find().populate(populateCategory).sort({ Name: 1 }).lean(),
+      Product.aggregate([
+        { $group: { _id: "$Subcategory_id", count: { $sum: 1 } } },
+      ]),
+    ]);
+
+    const countBySub = new Map(
+      productCounts.map((row) => [String(row._id), row.count])
+    );
+
+    const data = subcategories.map((sub) => ({
+      ...sub,
+      productCount: countBySub.get(String(sub._id)) ?? 0,
+    }));
+
+    return res.json({
+      success: true,
+      count: data.length,
+      data,
+    });
+  } catch (error) {
+    console.error("List admin subcategories error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Could not load subcategories.",
+    });
+  }
+};
+
+// Get one active Subcategory (public)
 export const getSubcategoryById = async (req, res) => {
   try {
     if (!isObjectId(req.params.id)) {
@@ -120,11 +183,12 @@ export const getSubcategoryById = async (req, res) => {
       });
     }
 
-    const subcategory = await Subcategory.findById(req.params.id).populate(
-      populateCategory
-    );
+    const subcategory = await Subcategory.findOne({
+      _id: req.params.id,
+      isActive: true,
+    }).populate(populateCategory);
 
-    if (!subcategory) {
+    if (!subcategory || !subcategory.Category_id?.isActive) {
       return res.status(404).json({
         success: false,
         message: "Subcategory not found.",
@@ -164,8 +228,17 @@ export const updateSubcategory = async (req, res) => {
       updates.Name = body.Name.trim();
     }
 
+    if (body.Name_gu !== undefined) {
+      updates.Name_gu =
+        body.Name_gu === null
+          ? null
+          : typeof body.Name_gu === "string"
+            ? body.Name_gu.trim() || null
+            : null;
+    }
+
     if (body.Slug !== undefined) {
-      const slug = slugify(body.Slug);
+      const slug = typeof body.Slug === "string" ? slugify(body.Slug) : "";
       if (!slug) {
         return res.status(400).json({
           success: false,
@@ -176,7 +249,24 @@ export const updateSubcategory = async (req, res) => {
     }
 
     if (body.Description !== undefined) {
-      updates.Description = String(body.Description).trim() || null;
+      if (body.Description === null) {
+        updates.Description = null;
+      } else if (typeof body.Description !== "string") {
+        return res.status(400).json({
+          success: false,
+          message: "Description must be text.",
+        });
+      } else {
+        updates.Description = body.Description.trim() || null;
+      }
+    }
+
+    if (body.Description_gu !== undefined) {
+      if (body.Description_gu === null) {
+        updates.Description_gu = null;
+      } else if (typeof body.Description_gu === "string") {
+        updates.Description_gu = body.Description_gu.trim() || null;
+      }
     }
 
     if (body.Category_id !== undefined) {

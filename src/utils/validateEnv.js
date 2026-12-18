@@ -18,9 +18,9 @@ export const validateEnv = () => {
 
     // The public address is needed for the link in password reset emails.
     if (
-      !process.env.FRONTEND_URL &&
-      !process.env.CORS_ORIGIN &&
-      !process.env.RENDER_EXTERNAL_URL
+      !process.env.FRONTEND_URL?.trim() &&
+      !process.env.CORS_ORIGIN?.trim() &&
+      !process.env.RENDER_EXTERNAL_URL?.trim()
     ) {
       problems.push(
         "FRONTEND_URL (the public address of the website) is required in production."

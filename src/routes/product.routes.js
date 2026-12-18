@@ -1,8 +1,10 @@
 import { Router } from "express";
 import upload from "../middlewares/upload.middleware.js";
+import { rejectUnsafeKeys } from "../middlewares/sanitize.middleware.js";
 
 import {
   getProducts,
+  getPublicBrands,
   getAdminProducts,
   getAdminProduct,
   getProduct,
@@ -17,6 +19,7 @@ const router = Router();
 
 // Public
 router.get("/", getProducts);
+router.get("/brands", getPublicBrands);
 
 // Admin list (includes inactive products). Must be before "/:idOrSlug".
 router.get("/admin/all", verifyJWT, verifyAdmin, getAdminProducts);
@@ -30,6 +33,7 @@ router.post(
   verifyJWT,
   verifyAdmin,
   upload.array("Images", 5),
+  rejectUnsafeKeys,
   createProduct
 );
 router.patch(
@@ -37,6 +41,7 @@ router.patch(
   verifyJWT,
   verifyAdmin,
   upload.array("Images", 5),
+  rejectUnsafeKeys,
   updateProduct
 );
 router.delete("/:id", verifyJWT, verifyAdmin, deleteProduct);

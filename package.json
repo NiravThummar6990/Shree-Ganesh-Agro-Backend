@@ -9,7 +9,9 @@
     "seed": "node src/scripts/seed.js",
     "build:client": "node scripts/build-client.mjs"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "keywords": [],
   "type": "module",
   "author": "",
@@ -18,6 +20,7 @@
   "dependencies": {
     "bcrypt": "^6.0.0",
     "cloudinary": "^2.11.0",
+    "compression": "^1.8.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
@@ -27,7 +30,8 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.8.1",
     "multer": "^2.4.0",
-    "nodemailer": "^10.1.2"
+    "nodemailer": "^10.1.2",
+    "razorpay": "^2.9.8"
   },
   "devDependencies": {
     "nodemon": "^3.1.14",

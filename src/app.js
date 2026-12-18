@@ -1,4 +1,5 @@
 import express from "express";
+import compression from "compression";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
@@ -10,20 +11,25 @@ import { rejectUnsafeKeys } from "./middlewares/sanitize.middleware.js";
 import { buildCspDirectives } from "./config/csp.js";
 import { mountClient } from "./utils/serveClient.js";
 
-import chatRouter from "./routes/chat.js";
+import chatRouter from "./routes/chat.routes.js";
 import userRouter from "./routes/user.routes.js";
 import categoryRouter from "./routes/category.routes.js";
 import subcategoryRouter from "./routes/subcategory.routes.js";
 import productRouter from "./routes/product.routes.js";
 import orderRouter from "./routes/order.routes.js";
+import offerRouter from "./routes/offer.routes.js";
+import contactRouter from "./routes/contact.routes.js";
+import reviewRouter from "./routes/review.routes.js";
 
 const app = express();
+app.use(compression());
 
 // Behind a hosting proxy (Render, Railway, ...) the real visitor IP is in the
 // X-Forwarded-For header. Needed for rate limiting. TRUST_PROXY = number of
 // proxies in front of the app.
+const rawTrustProxy = process.env.TRUST_PROXY?.trim();
 const trustProxy = Number(
-  process.env.TRUST_PROXY ?? (process.env.NODE_ENV === "production" ? 1 : 0)
+  rawTrustProxy ? rawTrustProxy : process.env.NODE_ENV === "production" ? 1 : 0
 );
 app.set("trust proxy", Number.isInteger(trustProxy) ? trustProxy : 0);
 
@@ -99,9 +105,12 @@ app.use("/api/v1/chat", chatRouter);
 app.use("/api/v1/categories", categoryRouter);
 app.use("/api/v1/subcategories", subcategoryRouter);
 app.use("/api/v1/products", productRouter);
+app.use("/api/v1/offers", offerRouter);
 
-// ORDERS
+// ORDERS, REVIEWS & INQUIRIES
 app.use("/api/v1/orders", orderRouter);
+app.use("/api/v1/reviews", reviewRouter);
+app.use("/api/v1/contact", contactRouter);
 
 // Unknown API address: JSON instead of Express's default HTML page
 app.use("/api", (req, res) =>
@@ -120,13 +129,13 @@ app.use((err, req, res, next) => {
       err.code === "LIMIT_FILE_SIZE"
         ? "Each image must be 5 MB or smaller."
         : err.code === "LIMIT_UNEXPECTED_FILE"
-          ? "Too many images (maximum 5) or wrong field name (use Images)."
+          ? "Too many images or unexpected upload field name."
           : err.message;
 
     return res.status(400).json({ success: false, message });
   }
 
-  if (err?.message === "Only image files are allowed.") {
+  if (err?.message?.includes("image files are allowed")) {
     return res.status(400).json({ success: false, message: err.message });
   }
 
@@ -137,7 +146,7 @@ app.use((err, req, res, next) => {
   }
 
   console.error("Unhandled error:", err);
-  return res.status(err?.status || 500).json({
+  return res.status(err?.statusCode || err?.status || 500).json({
     success: false,
     message: "Something went wrong.",
   });

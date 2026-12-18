@@ -12,7 +12,9 @@ export const verifyJWT = async (req, res, next) => {
     req.headers.authorization?.replace(/^Bearer\s+/i, "");
 
   if (!token) {
-    return res.status(401).json({ message: "Please login first." });
+    return res
+      .status(401)
+      .json({ success: false, message: "Please login first." });
   }
 
   let decoded;
@@ -23,6 +25,7 @@ export const verifyJWT = async (req, res, next) => {
     });
   } catch {
     return res.status(401).json({
+      success: false,
       message: "Invalid or expired token. Please login again.",
     });
   }
@@ -36,12 +39,14 @@ export const verifyJWT = async (req, res, next) => {
 
     if (!user) {
       return res.status(401).json({
+        success: false,
         message: "Invalid or expired token. Please login again.",
       });
     }
 
     if (user.isBlocked) {
       return res.status(403).json({
+        success: false,
         message: "Your account has been blocked.",
       });
     }
@@ -50,6 +55,7 @@ export const verifyJWT = async (req, res, next) => {
 
     if (changedAt && decoded.iat < Math.floor(changedAt / 1000)) {
       return res.status(401).json({
+        success: false,
         message: "Your password was changed. Please login again.",
       });
     }
@@ -61,6 +67,7 @@ export const verifyJWT = async (req, res, next) => {
     console.error("Session check error:", error.message);
 
     return res.status(500).json({
+      success: false,
       message: "Could not verify your session. Please try again.",
     });
   }
@@ -69,6 +76,7 @@ export const verifyJWT = async (req, res, next) => {
 export const verifyAdmin = (req, res, next) => {
   if (req.user?.Role !== "Admin") {
     return res.status(403).json({
+      success: false,
       message: "Admin access required.",
     });
   }
