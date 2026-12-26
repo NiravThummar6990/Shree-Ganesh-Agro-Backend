@@ -1,0 +1,1 @@
+import{n as e}from"./api-DCUheDx7.js";var t=(t,n=`Something went wrong. Please try again.`)=>{if(e.isAxiosError(t)){if(!t.response)return`Cannot reach the server. Please check your connection.`;let e=t.response.data?.message;if(typeof e==`string`&&e)return e}return n},n=t=>e.isAxiosError(t)&&t.response?.status===404;export{n,t};

@@ -1,0 +1,1 @@
+import{c as e,d as t}from"./createLucideIcon-BPy3JS1h.js";var n=t(e(),1),r=n.createContext({disabled:!1});function i(){return n.useContext(r)}export{i as t};

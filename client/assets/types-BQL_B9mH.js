@@ -1,0 +1,1 @@
+function e(e,t){return t/24*e}export{e as t};

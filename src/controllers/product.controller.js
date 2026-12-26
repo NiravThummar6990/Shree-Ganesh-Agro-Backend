@@ -38,6 +38,11 @@ const toNumber = (value) =>
     ? NaN
     : Number(value);
 
+const getTodayUtcDate = () => {
+  const now = new Date();
+  return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+};
+
 const toDateOrNull = (value) => {
   if (value === "" || value === null) return null;
   const date = new Date(value);
@@ -162,6 +167,10 @@ const parseProductFields = (body, isCreate) => {
     }
   }
 
+  if (isCreate && !data.manufacturedDate) {
+    data.manufacturedDate = getTodayUtcDate();
+  }
+
   if (need("Subcategory_id")) return fail("Subcategory_id is required.");
   if (has(body, "Subcategory_id")) {
     if (!isObjectId(body.Subcategory_id)) {
@@ -270,9 +279,11 @@ const attachRatings = async (products) => {
   );
 
   return products.map((product) => {
-    const ratingInfo = byId.get(String(product._id));
+    const plain =
+      typeof product?.toObject === "function" ? product.toObject() : product;
+    const ratingInfo = byId.get(String(plain._id));
     return {
-      ...product,
+      ...plain,
       averageRating: ratingInfo?.averageRating ?? 0,
       reviewCount: ratingInfo?.reviewCount ?? 0,
     };
@@ -285,6 +296,7 @@ const SORTS = {
   price_asc: { Price: 1 },
   price_desc: { Price: -1 },
   name: { Name: 1 },
+  expiry_asc: { expiryDate: 1, Name: 1 },
 };
 
 // Shared by the public list and the admin list.
@@ -443,6 +455,29 @@ const listProducts =
 
       if (admin && req.query.lowStock === "true") {
         filter.$expr = { $lte: ["$Stock", "$lowStockLimit"] };
+      }
+
+      if (admin && typeof req.query.expiry === "string" && req.query.expiry) {
+        const rawExpiry = req.query.expiry.trim();
+        const parsedDays = Number(req.query.expiryDays);
+        const windowDays =
+          Number.isFinite(parsedDays) && parsedDays > 0
+            ? Math.min(Math.floor(parsedDays), 365)
+            : 30;
+        const todayUtc = getTodayUtcDate();
+        const cutoffUtc = new Date(
+          todayUtc.getTime() + windowDays * 86_400_000
+        );
+
+        if (rawExpiry === "expired") {
+          filter.expiryDate = { $ne: null, $lt: todayUtc };
+        } else if (rawExpiry === "soon") {
+          filter.expiryDate = { $ne: null, $gte: todayUtc, $lte: cutoffUtc };
+        } else if (rawExpiry === "alerts") {
+          filter.expiryDate = { $ne: null, $lte: cutoffUtc };
+        } else if (rawExpiry === "has_expiry") {
+          filter.expiryDate = { $ne: null };
+        }
       }
 
       const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
@@ -665,7 +700,8 @@ export const getAdminProduct = async (req, res) => {
 
     const product = await Product.findById(id)
       .select("-__v")
-      .populate(populateOptions);
+      .populate(populateOptions)
+      .lean();
 
     if (!product) {
       return res.status(404).json({

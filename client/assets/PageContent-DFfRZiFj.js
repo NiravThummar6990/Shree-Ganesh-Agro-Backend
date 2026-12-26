@@ -1,0 +1,1 @@
+import{n as e}from"./createLucideIcon-BPy3JS1h.js";import{t}from"./react-BwVp6Zrz.js";var n=e(),r=({children:e,className:r=``})=>(0,n.jsx)(t.section,{initial:{opacity:0,y:10},animate:{opacity:1,y:0},transition:{duration:.32,ease:`easeOut`},className:`bg-[#F3F7F2] ${r}`,children:(0,n.jsx)(`div`,{className:`mx-auto max-w-6xl`,children:e})});export{r as t};

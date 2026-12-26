@@ -1,0 +1,1 @@
+import{c as e,d as t}from"./createLucideIcon-BPy3JS1h.js";import{d as n,n as r}from"./DialogTitle-BYyp8y5T.js";var i=t(e(),1);function a(e){return r(e,i.useContext(n)?`drawer`:`dialog`)}export{a as t};

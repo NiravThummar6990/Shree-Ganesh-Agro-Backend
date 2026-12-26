@@ -216,10 +216,21 @@ const parseCreateOrderInput = (req) => {
     );
   }
 
+  const rawState = readText(source.state ?? "Gujarat", "State", 2, 80);
+  if (!/^(gujarat|ગુજરાત)$/i.test(rawState)) {
+    throw new OrderError(
+      400,
+      "Sorry, delivery is currently available only within Gujarat."
+    );
+  }
+
   const pincode = String(source.pincode ?? "").trim();
 
-  if (!/^\d{6}$/.test(pincode)) {
-    throw new OrderError(400, "Please enter a valid 6-digit PIN code.");
+  if (!/^3[6-9]\d{4}$/.test(pincode)) {
+    throw new OrderError(
+      400,
+      "Please enter a valid 6-digit Gujarat PIN code (starting with 36, 37, 38, or 39)."
+    );
   }
 
   const address = {
@@ -229,7 +240,7 @@ const parseCreateOrderInput = (req) => {
     City: readText(source.city, "City / Village", 2, 80),
     Taluka: readText(source.taluka, "Taluka", 2, 80),
     District: readText(source.district, "District", 2, 80),
-    State: readText(source.state, "State", 2, 80),
+    State: "Gujarat",
     Pincode: pincode,
   };
 
@@ -644,6 +655,67 @@ export const createOrder = async (req, res) => {
 // Read orders
 // ---------------------------------------------------------------------------
 
+const buildOrderSearchFilter = async (
+  rawQuery,
+  { includeUsers = false } = {}
+) => {
+  if (typeof rawQuery !== "string") return null;
+  const q = rawQuery.trim().slice(0, 60);
+  if (!q) return null;
+
+  const textRegex = new RegExp(escapeRegex(q), "i");
+  const digits = q.replace(/\D/g, "");
+  const isPhoneLike = /^[\d\s+\-()]+$/.test(q) && digits.length >= 3;
+
+  let phoneRegex = null;
+  if (isPhoneLike) {
+    const normalizedDigits =
+      digits.length > 10 && digits.startsWith("91") ? digits.slice(2) : digits;
+    if (normalizedDigits.length >= 3) {
+      const pattern = normalizedDigits
+        .split("")
+        .map((digit) => escapeRegex(digit))
+        .join("[\\s\\-()]*");
+      phoneRegex = new RegExp(pattern, "i");
+    }
+  }
+
+  const orConditions = [
+    { orderNumber: textRegex },
+    { "shippingAddress.fullName": textRegex },
+    { "shippingAddress.Phone": textRegex },
+  ];
+
+  if (phoneRegex) {
+    orConditions.push({ "shippingAddress.Phone": phoneRegex });
+  }
+
+  if (isObjectId(q)) {
+    orConditions.push({ _id: new mongoose.Types.ObjectId(q) });
+  }
+
+  if (includeUsers) {
+    const userOr = [
+      { fullName: textRegex },
+      { Email: textRegex },
+      { Phone: textRegex },
+    ];
+    if (phoneRegex) {
+      userOr.push({ Phone: phoneRegex });
+    }
+    const matchingUsers = await User.find({ $or: userOr })
+      .select("_id")
+      .lean();
+    if (matchingUsers.length > 0) {
+      orConditions.push({
+        User_id: { $in: matchingUsers.map((user) => user._id) },
+      });
+    }
+  }
+
+  return orConditions;
+};
+
 export const getMyOrders = async (req, res) => {
   try {
     const { page, limit, skip } = parsePaging(req.query);
@@ -651,6 +723,11 @@ export const getMyOrders = async (req, res) => {
 
     if (ORDER_STATUSES.includes(req.query.status)) {
       filter.Status = req.query.status;
+    }
+
+    const searchOr = await buildOrderSearchFilter(req.query.q);
+    if (searchOr) {
+      filter.$or = searchOr;
     }
 
     const [orders, total] = await Promise.all([
@@ -713,17 +790,17 @@ export const getAllOrders = async (req, res) => {
       filter.Status = req.query.status;
     }
 
-    // Search by order number (part of it is enough)
-    if (typeof req.query.q === "string" && req.query.q.trim()) {
-      filter.orderNumber = new RegExp(
-        escapeRegex(req.query.q.trim().slice(0, 40)),
-        "i"
-      );
+    // Search by Order ID / order number, recipient/customer name, or mobile number
+    const searchOr = await buildOrderSearchFilter(req.query.q, {
+      includeUsers: true,
+    });
+    if (searchOr) {
+      filter.$or = searchOr;
     }
 
     const [orders, total] = await Promise.all([
       Order.find(filter)
-        .populate("User_id", "fullName Email")
+        .populate("User_id", "fullName Email Phone")
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)

@@ -28,10 +28,17 @@ const CATALOGUE = [
   {
     category: "Grain",
     categoryGu: "અનાજ",
+    description:
+      "Clean, graded farm grains including basmati rice and high-quality wheat.",
+    descriptionGu:
+      "બાસમતી ચોખા અને ઉત્તમ ગુણવત્તાના ઘઉં સહિત શુદ્ધ અને પસંદગીના અનાજ.",
+    image: "Wheat.jpg",
     subcategories: [
       {
         name: "Rice",
         nameGu: "ચોખા",
+        description: "Aromatic long-grain rice varieties direct from trusted farms.",
+        descriptionGu: "વિશ્વસનીય ખેતરોમાંથી સીધા જ સુગંધિત અને લાંબા દાણાના ચોખા.",
         products: [
           {
             name: "Premium Basmati Rice",
@@ -52,6 +59,8 @@ const CATALOGUE = [
       {
         name: "Wheat",
         nameGu: "ઘઉં",
+        description: "Cleaned and nutrient-rich wheat grains ideal for daily flour.",
+        descriptionGu: "રોજિંદા લોટ માટે સ્વચ્છ અને પોષકતત્વોથી ભરપૂર ઘઉંના દાણા.",
         products: [
           {
             name: "Wheat Grains",
@@ -74,10 +83,17 @@ const CATALOGUE = [
   {
     category: "Seed",
     categoryGu: "બિયારણ",
+    description:
+      "High-germination certified seeds for oilseeds, groundnut, and cereal crops.",
+    descriptionGu:
+      "તેલીબિયાં, મગફળી અને અનાજના પાક માટે ઊંચી અંકુરણ ક્ષમતા ધરાવતું પ્રમાણિત બિયારણ.",
+    image: "Ground-nuts.jpg",
     subcategories: [
       {
         name: "Oilseeds",
         nameGu: "તેલીબિયાં",
+        description: "Pure mustard and sesame seeds suited for Gujarat soil.",
+        descriptionGu: "ગુજરાતની જમીન માટે અનુકૂળ શુદ્ધ રાઈ અને તલનું બિયારણ.",
         products: [
           {
             name: "Yellow Mustard Seeds",
@@ -110,6 +126,8 @@ const CATALOGUE = [
       {
         name: "Groundnut",
         nameGu: "મગફળી",
+        description: "High-yielding hybrid groundnut seeds for strong root growth.",
+        descriptionGu: "મજબૂત મૂળ અને વધુ ઉત્પાદન માટે હાઇબ્રિડ મગફળીનું બિયારણ.",
         products: [
           {
             name: "Hybrid Groundnut Seeds",
@@ -128,6 +146,8 @@ const CATALOGUE = [
       {
         name: "Wheat Seeds",
         nameGu: "ઘઉંનું બિયારણ",
+        description: "Disease-resistant wheat seeds treated for healthy sprouting.",
+        descriptionGu: "સારા અંકુરણ અને રોગપ્રતિકારક શક્તિ માટે તૈયાર કરેલ ઘઉંનું બિયારણ.",
         products: [
           {
             name: "Premium Wheat Seeds",
@@ -147,10 +167,17 @@ const CATALOGUE = [
   {
     category: "Pulse",
     categoryGu: "કઠોળ",
+    description:
+      "Protein-rich pulses and legumes sourced directly from Saurashtra farmers.",
+    descriptionGu:
+      "સૌરાષ્ટ્રના ખેડૂતો પાસેથી સીધા જ મેળવેલા પ્રોટીનયુક્ત અને શુદ્ધ કઠોળ.",
+    image: "soyabeen.jpg",
     subcategories: [
       {
         name: "Soybean",
         nameGu: "સોયાબીન",
+        description: "Graded soybean lots high in natural protein and oil content.",
+        descriptionGu: "કુદરતી પ્રોટીન અને તેલની માત્રાથી ભરપૂર પસંદગીનું સોયાબીન.",
         products: [
           {
             name: "Soybean",
@@ -170,10 +197,17 @@ const CATALOGUE = [
   {
     category: "Fertilizer",
     categoryGu: "ખાતર",
+    description:
+      "Organic nutrients and crop-care kits to boost soil fertility and yield.",
+    descriptionGu:
+      "જમીનની ફળદ્રુપતા અને પાક ઉત્પાદન વધારવા માટે સજીવ ખાતર અને પાક સંભાળ કિટ.",
+    image: "organic-fertilizer.jpg",
     subcategories: [
       {
         name: "Organic",
         nameGu: "સજીવ (ઓર્ગેનિક)",
+        description: "Eco-friendly organic compost and soil conditioners.",
+        descriptionGu: "જમીનને જીવંત અને ઉપજાઉ બનાવતું પર્યાવરણને અનુકૂળ સજીવ ખાતર.",
         products: [
           {
             name: "Organic Fertilizer",
@@ -192,6 +226,8 @@ const CATALOGUE = [
       {
         name: "Combos",
         nameGu: "કોમ્બો પેક",
+        description: "Value crop-care bundles combining essential nutrients.",
+        descriptionGu: "જરૂરી પોષકતત્વો અને પાક સંભાળનું બચત કોમ્બો પેક.",
         products: [
           {
             name: "Crop Care Combo",
@@ -223,7 +259,11 @@ const findOrCreate = async (Model, slug, data, guPatch = {}) => {
   if (existing) {
     const patch = {};
     for (const [key, val] of Object.entries(guPatch)) {
-      if (val && !existing[key]) patch[key] = val;
+      if (key === "Image") {
+        if (val?.url && !existing.Image?.url) patch.Image = val;
+      } else if (val && !existing[key]) {
+        patch[key] = val;
+      }
     }
     if (Object.keys(patch).length > 0) {
       await Model.updateOne({ _id: existing._id }, { $set: patch });
@@ -248,7 +288,17 @@ const run = async () => {
       Category,
       slugify(group.category),
       { Name: group.category },
-      { Name_gu: group.categoryGu }
+      {
+        Name_gu: group.categoryGu,
+        Description: group.description,
+        Description_gu: group.descriptionGu,
+        Image: group.image
+          ? {
+              url: `/image/${group.image}`,
+              public_id: `local/${path.parse(group.image).name}`,
+            }
+          : undefined,
+      }
     );
     track(category);
 
@@ -257,7 +307,11 @@ const run = async () => {
         Subcategory,
         slugify(`${group.category}-${sub.name}`),
         { Name: sub.name, Category_id: category.doc._id },
-        { Name_gu: sub.nameGu }
+        {
+          Name_gu: sub.nameGu,
+          Description: sub.description,
+          Description_gu: sub.descriptionGu,
+        }
       );
       track(subcategory);
 
