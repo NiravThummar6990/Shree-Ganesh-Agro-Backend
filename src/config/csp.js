@@ -28,13 +28,14 @@ export const buildCspDirectives = () => {
       ],
       frameSrc: [
         "'self'",
+        "blob:",
         "https://api.razorpay.com",
         "https://checkout.razorpay.com",
       ],
-      objectSrc: ["'none'"],
+      objectSrc: ["'self'", "blob:"],
       baseUri: ["'self'"],
       formAction: ["'self'"],
-      frameAncestors: ["'none'"],
+      frameAncestors: ["'self'"],
     };
   
     // Makes the browser use https for everything. Only right on the live
