@@ -30,7 +30,7 @@ export const mountClient = (app) => {
   );
 
   // Images, favicon and the rest of the public folder
-  app.use(express.static(clientDir, { index: false, maxAge: ONE_DAY_MS }));
+  app.use(express.static(clientDir, { index: false, maxAge: 7 * ONE_DAY_MS }));
 
   // Every page address (/products, /admin/orders, ...) is handled by the React
   // router in the browser, so the server answers with index.html.

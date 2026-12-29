@@ -1,0 +1,1 @@
+import{r as e}from"./rolldown-runtime-QTnfLwEv.js";import{c as t}from"./query-vendor-C48kad3R.js";import{d as n,n as r}from"./DialogTitle-aQzx7Wrl.js";var i=e(t(),1);function a(e){return r(e,i.useContext(n)?`drawer`:`dialog`)}export{a as t};
