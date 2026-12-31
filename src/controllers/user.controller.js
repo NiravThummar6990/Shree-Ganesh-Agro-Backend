@@ -53,21 +53,66 @@ const DUMMY_PASSWORD_HASH =
   "$2b$12$EIT2OGkzUS0nRuqnTmsENuVwMX4q3G6iwwHCplE6PyHwdZTJCsuhK";
 
 const sendResetEmail = async (email, resetUrl) => {
+  const fromAddress =
+    process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim();
+  const subject = "Reset your Shree Ganesh Agro password";
+  const text = `Open this link to reset your password. It expires in 15 minutes:\n${resetUrl}\nIf you did not request this, ignore this email.`;
+
+  // Prefer HTTPS email APIs when configured (works on hosts like Render free
+  // tier that block outbound SMTP ports 465/587).
+  const brevoApiKey = process.env.BREVO_API_KEY?.trim();
+  if (brevoApiKey) {
+    const senderEmail = process.env.BREVO_SENDER_EMAIL?.trim() || fromAddress;
+    if (!senderEmail) {
+      throw new Error("Sender email is not configured for Brevo.");
+    }
+    const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": brevoApiKey,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        sender: { name: "Shree Ganesh Agro", email: senderEmail },
+        to: [{ email }],
+        subject,
+        textContent: text,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => "");
+      throw new Error(`Brevo API error ${resp.status}: ${errBody}`);
+    }
+    return;
+  }
+
+  const smtpHost = process.env.SMTP_HOST?.trim();
+  const smtpUser = process.env.SMTP_USER?.trim();
+  const smtpPass = process.env.SMTP_PASS?.trim();
+  if (!smtpHost || !smtpUser || !smtpPass) {
+    throw new Error("Email service is not configured.");
+  }
+
   const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
+    host: smtpHost,
     port: Number(process.env.SMTP_PORT || 587),
     secure: process.env.SMTP_SECURE === "true",
     auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS,
+      user: smtpUser,
+      pass: smtpPass,
     },
+    connectionTimeout: 6000,
+    greetingTimeout: 6000,
+    socketTimeout: 8000,
   });
 
   await transporter.sendMail({
-    from: process.env.SMTP_FROM || process.env.SMTP_USER,
+    from: fromAddress,
     to: email,
-    subject: "Reset your Shree Ganesh Agro password",
-    text: `Open this link to reset your password. It expires in 15 minutes:\n${resetUrl}\nIf you did not request this, ignore this email.`,
+    subject,
+    text,
   });
 };
 
@@ -391,11 +436,19 @@ export const forgotPassword = async (req, res) => {
     const corsOriginFirst = (process.env.CORS_ORIGIN || "")
       .split(",")
       .map((s) => s.trim())
-      .find(Boolean);
+      .find((s) => s && s !== "*");
+    const envFrontendUrl = process.env.FRONTEND_URL?.trim();
+    const requestOrigin = req.get("Origin")?.trim();
     const baseUrl =
-      process.env.FRONTEND_URL ||
+      (process.env.NODE_ENV === "production" &&
+      envFrontendUrl &&
+      !/^https?:\/\/localhost/i.test(envFrontendUrl)
+        ? envFrontendUrl
+        : undefined) ||
+      process.env.RENDER_EXTERNAL_URL?.trim() ||
+      envFrontendUrl ||
       corsOriginFirst ||
-      process.env.RENDER_EXTERNAL_URL;
+      requestOrigin;
 
     if (!baseUrl) {
       user.resetPasswordToken = undefined;
