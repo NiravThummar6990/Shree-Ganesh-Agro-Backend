@@ -1,6 +1,9 @@
 import mongoose from "mongoose";
 import Chat from "../models/chat.model.js";
 import Product from "../models/product.model.js";
+import "../models/brand.model.js";
+import "../models/category.model.js";
+import "../models/subcategory.model.js";
 import { deleteImages, uploadImages } from "../utils/imageUpload.js";
 
 const OLLAMA_URL = (
@@ -9,7 +12,7 @@ const OLLAMA_URL = (
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL?.trim() || "gemma3:4b";
 const OLLAMA_VISION_MODEL_ENV = process.env.OLLAMA_VISION_MODEL?.trim() || "";
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || "";
-const GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_FALLBACK_MODEL = "gemini-2.5-flash";
 const GEMINI_MODEL =
   process.env.GEMINI_MODEL?.trim() || GEMINI_FALLBACK_MODEL;
 
@@ -219,7 +222,8 @@ const getStoreCatalogProducts = async () => {
       .sort({ isFeatured: -1, createdAt: -1 })
       .limit(60)
       .lean();
-  } catch {
+  } catch (err) {
+    console.error("getStoreCatalogProducts error:", err.message);
     return [];
   }
 };
@@ -613,10 +617,16 @@ const callGeminiChat = async ({
     };
   });
 
-  const modelsToTry =
-    GEMINI_MODEL === GEMINI_FALLBACK_MODEL
-      ? [GEMINI_MODEL, "gemini-flash-latest"]
-      : [GEMINI_MODEL, GEMINI_FALLBACK_MODEL, "gemini-flash-latest"];
+  const modelsToTry = [
+    ...new Set(
+      [
+        GEMINI_MODEL,
+        GEMINI_FALLBACK_MODEL,
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+      ].filter(Boolean)
+    ),
+  ];
 
   let response = null;
   let lastErrorText = "";
@@ -647,7 +657,7 @@ const callGeminiChat = async ({
     if (response.ok) break;
 
     lastErrorText = await response.text();
-    if (response.status !== 404) break;
+    if (![404, 429, 500, 502, 503, 504].includes(response.status)) break;
   }
 
   if (!response?.ok) {
