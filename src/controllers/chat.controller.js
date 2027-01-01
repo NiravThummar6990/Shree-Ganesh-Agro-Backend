@@ -35,7 +35,8 @@ const OLLAMA_VISION_TIMEOUT_MS = 240_000;
 const GEMINI_TIMEOUT_MS = 60_000;
 const OLLAMA_TEXT_NUM_PREDICT = 380;
 const OLLAMA_VISION_NUM_PREDICT = 440;
-const MAX_PROMPT_CATALOG_ITEMS = 5;
+const MAX_PROMPT_CATALOG_ITEMS_GEMINI = 15;
+const MAX_PROMPT_CATALOG_ITEMS_OLLAMA = 6;
 
 const AGRO_SYNONYM_GROUPS = [
   ["groundnut", "peanut", "magfali", "મગફળી"],
@@ -44,9 +45,18 @@ const AGRO_SYNONYM_GROUPS = [
   ["mustard", "rai", "રાઈ", "તેલીબિયાં", "oilseed"],
   ["sesame", "tal", "તલ", "કાળા તલ"],
   ["soybean", "soyabean", "સોયાબીન"],
+  ["coriander", "dhaniya", "ધાણા"],
+  ["cumin", "jeeru", "jiru", "જીરું"],
+  ["cotton", "kapas", "કપાસ"],
+  ["chickpea", "gram", "chana", "ચણા"],
+  ["millet", "bajra", "bajri", "બાજરી"],
+  ["pulses", "kathol", "dal", "કઠોળ", "દાળ"],
+  ["chili", "chilli", "mirchi", "marcha", "મરચા", "મરચાં"],
   ["seed", "seeds", "biyaran", "biyar", "બિયારણ", "બીજ"],
-  ["fertilizer", "organic", "khatar", "ખાતર", "સજીવ", "ઓર્ગેનિક"],
-  ["crop", "care", "combo", "pest", "disease", "spray", "dava", "દવા", "રોગ", "જીવાત", "પાક"],
+  ["fertilizer", "organic", "khatar", "ખાતર", "સજીવ", "ઓર્ગેનિક", "જૈવિક"],
+  ["fungicide", "fungus", "fugu", "ફૂગ", "ફૂગનાશક"],
+  ["crop", "care", "combo", "kit", "pest", "pesticide", "insecticide", "disease", "spray", "dava", "jivat", "kidak", "દવા", "રોગ", "જીવાત", "જંતુનાશક", "પાક"],
+  ["soil", "nutrition", "growth", "tonic", "વૃદ્ધિ", "ટોનિક", "જમીન"],
 ];
 
 const isCloudinaryConfigured = () =>
@@ -166,11 +176,28 @@ const GENERIC_AGRO_TERMS = new Set([
 ]);
 
 const scoreProductMatch = (product, queryTerms, { excludeGeneric = false } = {}) => {
-  const searchable = `${product.Name || ""} ${product.Name_gu || ""} ${product.Subcategory_id?.Name || ""} ${product.Subcategory_id?.Name_gu || ""}`.toLowerCase();
+  const searchable = [
+    product.Name,
+    product.Name_gu,
+    product.Description,
+    product.Description_gu,
+    product.Subcategory_id?.Name,
+    product.Subcategory_id?.Name_gu,
+    product.Subcategory_id?.Category_id?.Name,
+    product.Subcategory_id?.Category_id?.Name_gu,
+    product.Brand_id?.Name,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  const titleSearchable = `${product.Name || ""} ${product.Name_gu || ""}`.toLowerCase();
+
   let score = 0;
   for (const term of queryTerms) {
     if (excludeGeneric && GENERIC_AGRO_TERMS.has(term)) continue;
-    if (searchable.includes(term)) {
+    if (titleSearchable.includes(term)) {
+      score += term.length >= 4 ? 3 : 2;
+    } else if (searchable.includes(term)) {
       score += term.length >= 4 ? 2 : 1;
     }
   }
@@ -180,46 +207,68 @@ const scoreProductMatch = (product, queryTerms, { excludeGeneric = false } = {})
 const getStoreCatalogProducts = async () => {
   try {
     return await Product.find({ isActive: true })
-      .populate("Subcategory_id", "Name Name_gu")
-      .select("Name Name_gu Slug Price Unit Unit_gu Images Subcategory_id")
+      .populate({
+        path: "Subcategory_id",
+        select: "Name Name_gu Category_id",
+        populate: { path: "Category_id", select: "Name Name_gu" },
+      })
+      .populate("Brand_id", "Name")
+      .select(
+        "Name Name_gu Description Description_gu Slug Price Stock Unit Unit_gu Images Subcategory_id Brand_id isFeatured"
+      )
       .sort({ isFeatured: -1, createdAt: -1 })
-      .limit(50)
+      .limit(60)
       .lean();
   } catch {
     return [];
   }
 };
 
-const selectRelevantCatalogProducts = (products, question, hasImage) => {
+const selectRelevantCatalogProducts = (
+  products,
+  question,
+  hasImage,
+  limit = MAX_PROMPT_CATALOG_ITEMS_GEMINI
+) => {
   if (!products.length) return [];
+  const inStockFirst = [
+    ...products.filter((p) => Number(p.Stock ?? 0) > 0),
+    ...products.filter((p) => Number(p.Stock ?? 0) <= 0),
+  ];
+
   if (hasImage && !question.trim()) {
-    return products.slice(0, MAX_PROMPT_CATALOG_ITEMS);
+    return inStockFirst.slice(0, limit);
   }
 
   const queryTerms = expandAgroTerms(question);
-  const ranked = products
+  const ranked = inStockFirst
     .map((p) => ({ p, score: scoreProductMatch(p, queryTerms) }))
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score)
     .map((entry) => entry.p);
 
-  if (ranked.length >= MAX_PROMPT_CATALOG_ITEMS) {
-    return ranked.slice(0, MAX_PROMPT_CATALOG_ITEMS);
+  if (ranked.length >= limit) {
+    return ranked.slice(0, limit);
   }
 
   const seen = new Set(ranked.map((p) => String(p._id)));
-  const extras = products.filter((p) => !seen.has(String(p._id)));
-  return [...ranked, ...extras].slice(0, MAX_PROMPT_CATALOG_ITEMS);
+  const extras = inStockFirst.filter((p) => !seen.has(String(p._id)));
+  return [...ranked, ...extras].slice(0, limit);
 };
 
 const formatCatalogSnippet = (products) => {
   if (!products.length) return "";
   return products
-    .map((p) => {
-      const sub = p.Subcategory_id?.Name ? ` (${p.Subcategory_id.Name})` : "";
-      return `${p.Name}${p.Name_gu ? ` / ${p.Name_gu}` : ""}${sub} - ₹${p.Price}/${p.Unit}`;
+    .map((p, idx) => {
+      const tag = `P${idx + 1}`;
+      const cat = p.Subcategory_id?.Category_id?.Name || "";
+      const sub = p.Subcategory_id?.Name || "";
+      const catLabel = [cat, sub].filter(Boolean).join(" > ");
+      const brand = p.Brand_id?.Name ? `, Brand: ${p.Brand_id.Name}` : "";
+      const stockTag = Number(p.Stock ?? 0) > 0 ? "In Stock" : "Out of Stock";
+      return `[${tag}] ${p.Name}${p.Name_gu ? ` / ${p.Name_gu}` : ""}${catLabel ? ` (${catLabel}${brand})` : ""} - ₹${p.Price}/${p.Unit} [${stockTag}]`;
     })
-    .join("; ");
+    .join("\n");
 };
 
 const toRecommendedProductDto = (product) => ({
@@ -237,19 +286,27 @@ const extractRecommendedProducts = ({
   rawAnswer,
   question,
   catalogProducts,
+  promptCatalogProducts = [],
+  hasImage = false,
 }) => {
   let cleanAnswer = rawAnswer;
-  const tagIds = [];
+  const parsedTokens = [];
 
   cleanAnswer = cleanAnswer
-    .replace(/^[ \t]*PRODUCTS:\s*([^\n]+)$/gim, (_, list) => {
-      for (const token of list.split(/[\s,;]+/)) {
-        const cleaned = token.replace(/^\[?ID:/i, "").replace(/\]$/, "").trim();
-        if (cleaned) tagIds.push(cleaned);
+    .replace(
+      /^[ \t]*(?:\*\*|`)?(?:PRODUCTS|RECOMMENDED)\s*:?(?:\*\*|`)?\s*([^\n]+)$/gim,
+      (_, list) => {
+        for (const token of list.split(/[\s,;`*]+/)) {
+          const cleaned = token
+            .replace(/^\[?(?:ID:)?/i, "")
+            .replace(/\]$/, "")
+            .trim();
+          if (cleaned) parsedTokens.push(cleaned);
+        }
+        return "";
       }
-      return "";
-    })
-    .replace(/\s*\(?\s*\[?ID:[a-f\d]{6,24}\]?\)?/gi, "")
+    )
+    .replace(/\s*\(?\s*\[(?:P\d+|ID:[a-f\d]{6,24})\]\s*\)?/gi, "")
     .trim();
 
   if (!catalogProducts.length) {
@@ -259,14 +316,23 @@ const extractRecommendedProducts = ({
   const picked = [];
   const seenIds = new Set();
   const addProduct = (p) => {
+    if (!p) return;
     const idStr = String(p._id);
     if (seenIds.has(idStr) || picked.length >= 3) return;
     seenIds.add(idStr);
     picked.push(toRecommendedProductDto(p));
   };
 
-  for (const idToken of tagIds) {
-    const match = catalogProducts.find((p) => String(p._id) === idToken);
+  for (const token of parsedTokens) {
+    const pIdxMatch = /^P(\d+)$/i.exec(token);
+    if (pIdxMatch) {
+      const idx = Number(pIdxMatch[1]) - 1;
+      if (idx >= 0 && idx < promptCatalogProducts.length) {
+        addProduct(promptCatalogProducts[idx]);
+      }
+      continue;
+    }
+    const match = catalogProducts.find((p) => String(p._id) === token);
     if (match) addProduct(match);
   }
 
@@ -286,18 +352,51 @@ const extractRecommendedProducts = ({
   }
 
   if (picked.length < 3) {
-    const scored = catalogProducts
+    const specificScored = catalogProducts
       .filter((p) => !seenIds.has(String(p._id)))
       .map((p) => ({
         p,
         score: scoreProductMatch(p, combinedTerms, { excludeGeneric: true }),
       }))
+      .filter((entry) => entry.score >= 1)
+      .sort((a, b) => b.score - a.score);
+
+    for (const entry of specificScored) {
+      if (picked.length >= 3) break;
+      addProduct(entry.p);
+    }
+  }
+
+  // Fallback with generic agro terms (e.g. "best seed", "organic fertilizer")
+  if (picked.length < 3) {
+    const broadScored = catalogProducts
+      .filter((p) => !seenIds.has(String(p._id)))
+      .map((p) => ({
+        p,
+        score: scoreProductMatch(p, combinedTerms, { excludeGeneric: false }),
+      }))
       .filter((entry) => entry.score >= 2)
       .sort((a, b) => b.score - a.score);
 
-    for (const entry of scored) {
+    for (const entry of broadScored) {
       if (picked.length >= 3) break;
       addProduct(entry.p);
+    }
+  }
+
+  // If still none and user asked a general store/crop/product question or uploaded a crop photo,
+  // suggest top available store picks so relevant product cards still appear.
+  const isPureGreeting =
+    !hasImage &&
+    /^(hi|hello|hey|namaste|kem cho|શું ચાલે|નમસ્તે|હેલો|હાય)[!.\s?]*$/i.test(
+      question.trim()
+    );
+  if (picked.length === 0 && !isPureGreeting) {
+    const fallbackPool = (
+      promptCatalogProducts.length ? promptCatalogProducts : catalogProducts
+    ).filter((p) => Number(p.Stock ?? 0) > 0);
+    for (const p of fallbackPool.slice(0, 2)) {
+      addProduct(p);
     }
   }
 
@@ -358,7 +457,11 @@ const buildSystemPrompt = (
     : "";
 
   const catalogInstruction = catalogSnippet
-    ? `When recommending treatment or products, mention relevant available items from Shree Ganesh Agro's catalog (${catalogSnippet}) naturally by name only—never print IDs, brackets, or codes.`
+    ? [
+        "STORE CATALOG (Shree Ganesh Agro):",
+        catalogSnippet,
+        "RECOMMENDATION RULE: Whenever relevant to the user's crop, problem, or question (or if they ask for store products), actively suggest 1 to 3 matching In-Stock products from this catalog by their exact store name and price in natural prose (never mention [P1]/[P2] tags in the prose). Then on the VERY LAST LINE by itself, write `PRODUCTS: P1, P2` with the matching item codes from the list above (or omit that line only for pure greetings).",
+      ].join("\n")
     : "";
 
   const brevityInstruction = hasImage
@@ -696,18 +799,15 @@ export const sendMessage = async (req, res) => {
       trimmedQuestion ||
       "Please analyze this crop photo, identify the crop and visible problem/disease/pest, and provide clear solutions and preventive care.";
 
-    const shouldLoadCatalog =
-      hasImage ||
-      /seed|fertilizer|pest|spray|disease|crop|wheat|groundnut|cotton|rice|mustard|sesame|soybean|organic|urea|dap|neem|product|buy|recommend|best|ખાતર|દવા|બિયારણ|બીજ|રોગ|પાક|મગફળી|કપાસ|ઘઉં|ચોખા|રાઈ|તલ|સોયાબીન|પ્રોડક્ટ|બેસ્ટ|खाद|बीज|कीट|फसल/i.test(
-        trimmedQuestion
-      );
-    const allCatalogProducts = shouldLoadCatalog
-      ? await getStoreCatalogProducts()
-      : [];
+    const allCatalogProducts = await getStoreCatalogProducts();
+    const promptLimit = GEMINI_API_KEY
+      ? MAX_PROMPT_CATALOG_ITEMS_GEMINI
+      : MAX_PROMPT_CATALOG_ITEMS_OLLAMA;
     const promptCatalogProducts = selectRelevantCatalogProducts(
       allCatalogProducts,
       trimmedQuestion,
-      hasImage
+      hasImage,
+      promptLimit
     );
     const catalogSnippet = formatCatalogSnippet(promptCatalogProducts);
 
@@ -780,6 +880,8 @@ export const sendMessage = async (req, res) => {
       rawAnswer: answer,
       question: trimmedQuestion,
       catalogProducts: allCatalogProducts,
+      promptCatalogProducts,
+      hasImage,
     });
 
     const finalAnswer = cleanAnswer || answer;
