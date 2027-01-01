@@ -12,7 +12,7 @@ const OLLAMA_URL = (
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL?.trim() || "gemma3:4b";
 const OLLAMA_VISION_MODEL_ENV = process.env.OLLAMA_VISION_MODEL?.trim() || "";
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || "";
-const GEMINI_FALLBACK_MODEL = "gemini-2.5-flash";
+const GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite";
 const GEMINI_MODEL =
   process.env.GEMINI_MODEL?.trim() || GEMINI_FALLBACK_MODEL;
 
@@ -35,7 +35,7 @@ const MAX_MESSAGES_PER_CHAT = 200;
 const HISTORY_WINDOW = 6;
 const OLLAMA_TIMEOUT_MS = 150_000;
 const OLLAMA_VISION_TIMEOUT_MS = 240_000;
-const GEMINI_TIMEOUT_MS = 60_000;
+const GEMINI_TIMEOUT_MS = 18_000;
 const OLLAMA_TEXT_NUM_PREDICT = 380;
 const OLLAMA_VISION_NUM_PREDICT = 440;
 const MAX_PROMPT_CATALOG_ITEMS_GEMINI = 15;
@@ -621,9 +621,10 @@ const callGeminiChat = async ({
     ...new Set(
       [
         GEMINI_MODEL,
-        GEMINI_FALLBACK_MODEL,
-        "gemini-2.5-flash-lite",
-        "gemini-flash-latest",
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-flash-lite-latest",
       ].filter(Boolean)
     ),
   ];
@@ -632,27 +633,33 @@ const callGeminiChat = async ({
   let lastErrorText = "";
 
   for (const modelName of modelsToTry) {
-    response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": GEMINI_API_KEY,
-        },
-        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemPrompt }],
+    try {
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY,
           },
-          contents,
-          generationConfig: {
-            temperature: 0.4,
-            maxOutputTokens: 1500,
-          },
-        }),
-      }
-    );
+          signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: systemPrompt }],
+            },
+            contents,
+            generationConfig: {
+              temperature: 0.4,
+              maxOutputTokens: 1500,
+            },
+          }),
+        }
+      );
+    } catch (fetchErr) {
+      response = null;
+      lastErrorText = fetchErr?.message || "Gemini request timed out.";
+      continue;
+    }
 
     if (response.ok) break;
 
