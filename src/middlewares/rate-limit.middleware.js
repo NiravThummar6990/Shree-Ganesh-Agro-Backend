@@ -113,3 +113,9 @@ export const chatMessageLimiter = createLimiter({
   message: "You are sending messages too fast. Please wait a moment.",
   key: "user",
 });
+
+export const driverDeliveryLimiter = createLimiter({
+  windowMs: 15 * MINUTE,
+  limit: 15,
+  message: "Too many delivery OTP attempts. Please try again later.",
+});

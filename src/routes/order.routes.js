@@ -12,14 +12,27 @@ import {
   verifyOrderPayment,
   failOrderPayment,
   confirmCustomerDelivery,
+  getDriverOrderDetails,
+  verifyDriverDelivery,
 } from "../controllers/order.controller.js";
 
 import { verifyJWT, verifyAdmin } from "../middlewares/auth.middleware.js";
-import { createOrderLimiter } from "../middlewares/rate-limit.middleware.js";
+import {
+  createOrderLimiter,
+  driverDeliveryLimiter,
+} from "../middlewares/rate-limit.middleware.js";
 
 const router = Router();
 
-// Every order route needs a logged-in user.
+// Public token-verified endpoints for transport/delivery drivers (no login needed).
+router.get("/driver/:token", getDriverOrderDetails);
+router.post(
+  "/driver/:token/deliver",
+  driverDeliveryLimiter,
+  verifyDriverDelivery
+);
+
+// Every order route below needs a logged-in user.
 router.use(verifyJWT);
 
 router.post("/", createOrderLimiter, createOrder);

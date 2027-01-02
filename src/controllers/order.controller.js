@@ -34,6 +34,89 @@ const ORDER_STATUSES = [
   "Cancelled",
 ];
 
+const getDriverTokenSecret = () =>
+  process.env.ACCESS_TOKEN_SECRET?.trim() || "driver-delivery-fallback-secret";
+
+const computeDriverMac = (order) => {
+  const orderId = String(order._id);
+  const stamp = new Date(order.shippedAt || order.createdAt || 0).getTime();
+  return crypto
+    .createHmac("sha256", getDriverTokenSecret())
+    .update(`${orderId}:${stamp}`)
+    .digest("hex")
+    .slice(0, 32);
+};
+
+const createDriverDeliveryToken = (order) => {
+  if (!order?._id || order.Status !== "Shipped") return "";
+  return `${String(order._id)}.${computeDriverMac(order)}`;
+};
+
+const resolveOrderFromDriverToken = async (rawToken) => {
+  const token = String(rawToken ?? "").trim();
+  const [orderId, providedMac] = token.split(".");
+  if (
+    !orderId ||
+    !providedMac ||
+    !mongoose.isValidObjectId(orderId) ||
+    !/^[a-f\d]{32}$/i.test(providedMac)
+  ) {
+    throw new OrderError(404, "Invalid or expired delivery verification link.");
+  }
+
+  const order = await Order.findById(orderId).lean();
+  if (!order) {
+    throw new OrderError(404, "Delivery order not found.");
+  }
+
+  const expectedBuf = Buffer.from(computeDriverMac(order), "utf8");
+  const providedBuf = Buffer.from(providedMac.toLowerCase(), "utf8");
+  if (
+    expectedBuf.length !== providedBuf.length ||
+    !crypto.timingSafeEqual(expectedBuf, providedBuf)
+  ) {
+    throw new OrderError(403, "Invalid delivery verification link.");
+  }
+
+  return order;
+};
+
+const buildDriverOrderView = async (order) => {
+  const items = await Orderitem.find({ Order_id: order._id }).lean();
+  return {
+    orderNumber: order.orderNumber,
+    status: order.Status,
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    totalAmount: order.totalAmount,
+    courierName: order.courierName ?? "",
+    trackingNumber: order.trackingNumber ?? "",
+    shippedAt: order.shippedAt ?? null,
+    deliveredAt: order.deliveredAt ?? null,
+    requiresOtp: order.Status === "Shipped" && Boolean(order.deliveryOtp),
+    shippingAddress: {
+      fullName: order.shippingAddress.fullName,
+      phone: order.shippingAddress.Phone,
+      addressLine: order.shippingAddress.addressLine,
+      city: order.shippingAddress.City,
+      taluka: order.shippingAddress.Taluka ?? "",
+      district: order.shippingAddress.District ?? "",
+      state: order.shippingAddress.State,
+      pincode: order.shippingAddress.Pincode,
+    },
+    items: items.map((item) => ({
+      id: String(item._id),
+      name: item.productName,
+      nameGu: item.productNameGu || "",
+      image: item.productImage,
+      unit: item.Unit,
+      unitGu: item.Unit_gu || "",
+      quantity: item.Quantity,
+      subTotal: item.subTotal,
+    })),
+  };
+};
+
 // What an admin may change an order to, from each status.
 const STATUS_TRANSITIONS = {
   Pending: ["Confirmed", "Cancelled"],
@@ -320,6 +403,9 @@ const toOrderDto = (order, items, payment, { admin = false } = {}) => {
     ...(admin && { nextStatuses: STATUS_TRANSITIONS[order.Status] ?? [] }),
     ...(order.Status === "Shipped" && order.deliveryOtp
       ? { deliveryOtp: order.deliveryOtp }
+      : {}),
+    ...(admin && order.Status === "Shipped"
+      ? { driverToken: createDriverDeliveryToken(order) }
       : {}),
     courierName: order.courierName ?? "",
     trackingNumber: order.trackingNumber ?? "",
@@ -1560,5 +1646,92 @@ export const confirmCustomerDelivery = async (req, res) => {
     });
   } catch (error) {
     return handleOrderError(res, error, "Confirm delivery");
+  }
+};
+
+export const getDriverOrderDetails = async (req, res) => {
+  try {
+    const order = await resolveOrderFromDriverToken(req.params.token);
+    return res.json({
+      success: true,
+      data: await buildDriverOrderView(order),
+    });
+  } catch (error) {
+    return handleOrderError(res, error, "Fetch driver delivery order");
+  }
+};
+
+export const verifyDriverDelivery = async (req, res) => {
+  try {
+    const order = await resolveOrderFromDriverToken(req.params.token);
+
+    if (order.Status === "Delivered") {
+      return res.json({
+        success: true,
+        message: "Order is already marked as delivered.",
+        data: await buildDriverOrderView(order),
+      });
+    }
+
+    if (order.Status !== "Shipped") {
+      throw new OrderError(
+        409,
+        "This order is not currently out for delivery."
+      );
+    }
+
+    if (order.deliveryOtp) {
+      const submittedOtp = String(req.body?.deliveryOtp ?? "").trim();
+      if (!submittedOtp) {
+        throw new OrderError(
+          400,
+          "Please enter the 4-digit Delivery OTP provided by the customer."
+        );
+      }
+      if (submittedOtp !== order.deliveryOtp) {
+        throw new OrderError(
+          400,
+          "Invalid 4-digit Delivery OTP. Ask the customer for the code shown on their My Orders page."
+        );
+      }
+    }
+
+    const updated = await runInTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
+      const now = new Date();
+
+      const result = await Order.findOneAndUpdate(
+        { _id: order._id, Status: "Shipped" },
+        {
+          Status: "Delivered",
+          paymentStatus: "Paid",
+          deliveredAt: now,
+          deliveryOtp: null,
+        },
+        { ...sessionOpt, returnDocument: "after" }
+      );
+
+      if (result) {
+        await Payment.updateOne(
+          { Order_id: order._id },
+          { paymentStatus: "Success", paymentDate: now },
+          sessionOpt
+        );
+      }
+
+      return result;
+    });
+
+    if (!updated) {
+      throw new OrderError(409, "Order status already changed. Please refresh.");
+    }
+
+    return res.json({
+      success: true,
+      message: "Delivery verified and marked as Delivered!",
+      data: await buildDriverOrderView(updated.toObject()),
+    });
+  } catch (error) {
+    return handleOrderError(res, error, "Verify driver delivery");
   }
 };
