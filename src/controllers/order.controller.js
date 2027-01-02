@@ -49,12 +49,12 @@ const computeDriverMac = (order) => {
 
 const createDriverDeliveryToken = (order) => {
   if (!order?._id || order.Status !== "Shipped") return "";
-  return `${String(order._id)}.${computeDriverMac(order)}`;
+  return `${String(order._id)}-${computeDriverMac(order)}`;
 };
 
 const resolveOrderFromDriverToken = async (rawToken) => {
   const token = String(rawToken ?? "").trim();
-  const [orderId, providedMac] = token.split(".");
+  const [orderId, providedMac] = token.split(/[-.]/);
   if (
     !orderId ||
     !providedMac ||
